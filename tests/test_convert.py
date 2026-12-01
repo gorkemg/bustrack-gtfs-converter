@@ -16,6 +16,37 @@ from scripts import convert
 
 
 class ConvertTests(unittest.TestCase):
+    def setUp(self) -> None:
+        # needs_update() looks up a staged {agency}-next release; keep unit tests offline.
+        staged = patch("scripts.convert.get_staged_release_metadata", return_value=None)
+        self.staged_release = staged.start()
+        self.addCleanup(staged.stop)
+
+    def test_needs_update_skips_feed_already_staged_as_next(self) -> None:
+        upstream_metadata = {"source_last_modified": "Tue, 24 Nov 2026 17:35:31 GMT", "source_etag": "etag-dec"}
+        self.staged_release.return_value = {
+            "source_last_modified": "Tue, 24 Nov 2026 17:35:31 GMT",
+            "source_etag": "etag-dec",
+        }
+        with patch("scripts.convert.fetch_source_metadata", return_value=upstream_metadata):
+            with patch("scripts.convert.get_last_successful_release_metadata") as production:
+                should_update, _, _, reason = convert.needs_update("uta", "https://example.test/uta.zip")
+
+        self.assertFalse(should_update)
+        self.assertEqual(reason, "matches_staged_next_release")
+        production.assert_not_called()
+
+    def test_needs_update_rebuilds_when_upstream_moved_past_staged_feed(self) -> None:
+        upstream_metadata = {"source_last_modified": "Wed, 02 Dec 2026 10:00:00 GMT", "source_etag": "etag-new"}
+        self.staged_release.return_value = {"source_last_modified": "", "source_etag": "etag-dec"}
+        release_metadata = {"source_last_modified": "", "source_etag": "etag-aug", "released_at": ""}
+        with patch("scripts.convert.fetch_source_metadata", return_value=upstream_metadata):
+            with patch("scripts.convert.get_last_successful_release_metadata", return_value=release_metadata):
+                should_update, _, _, reason = convert.needs_update("uta", "https://example.test/uta.zip")
+
+        self.assertTrue(should_update)
+        self.assertEqual(reason, "source_etag_changed")
+
     def test_parse_release_metadata_from_body_reads_hidden_markers(self) -> None:
         body = "\n".join(
             [

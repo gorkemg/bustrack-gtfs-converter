@@ -408,10 +408,24 @@ def compare_source_metadata(
     return True, "missing_comparable_release_metadata"
 
 
+def get_staged_release_metadata(agency_id: str) -> dict[str, str] | None:
+    """Source metadata of a feed staged as {agency}-next (None when nothing is staged)."""
+    return fetch_release_source_metadata_from_github(f"{agency_id}-next")
+
+
 def needs_update(
     agency_id: str, gtfs_url: str, cache_path: Path | None = None
 ) -> tuple[bool, dict[str, str], dict[str, str], str]:
     upstream_metadata = fetch_source_metadata(gtfs_url)
+
+    # A future-dated feed is staged as {agency}-next until its start date (feed_activation.py). While the
+    # upstream still serves that staged feed, there is nothing new to build.
+    staged_metadata = get_staged_release_metadata(agency_id)
+    if staged_metadata is not None and (staged_metadata.get("source_etag") or staged_metadata.get("source_last_modified")):
+        changed_since_staged, _ = compare_source_metadata(upstream_metadata, staged_metadata)
+        if not changed_since_staged:
+            return False, upstream_metadata, staged_metadata, "matches_staged_next_release"
+
     last_release_metadata = get_last_successful_release_metadata(agency_id, cache_path)
 
     if not last_release_metadata.get("source_last_modified") and not last_release_metadata.get("source_etag"):

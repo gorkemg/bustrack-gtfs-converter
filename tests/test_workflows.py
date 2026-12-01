@@ -9,7 +9,7 @@ import re
 import unittest
 
 WORKFLOWS = pathlib.Path(__file__).resolve().parent.parent / ".github" / "workflows"
-PUBLISHING = ("gtfs-sync-release.yml", "gtfs-staging-prerelease.yml", "motis-data.yml", "rollback.yml")
+PUBLISHING = ("gtfs-sync-release.yml", "gtfs-staging-prerelease.yml", "motis-data.yml", "rollback.yml", "gtfs-promote-next.yml")
 
 
 def read(name: str) -> str:
