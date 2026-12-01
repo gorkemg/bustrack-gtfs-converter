@@ -197,6 +197,21 @@ jobs:
             echo "available=false" >> "$GITHUB_OUTPUT"
           fi
 
+      - name: Decide Activation
+        id: activation
+        if: env.RELEASE_CHANNEL == 'production' && steps.check_file.outputs.created == 'true'
+        env:
+          AGENCY: ${{ matrix.agency }}
+        run: |
+          # A feed whose service starts later while the current one still covers today is staged as
+          # {agency}-next and promoted on its start date by gtfs-promote-next.yml (scripts/feed_activation.py).
+          current="previous-release/${AGENCY}-previous.sqlite.zip"
+          if [ -f "$current" ]; then
+            python scripts/feed_activation.py decide --new "data/${AGENCY}.sqlite.zip" --current "$current" | tee -a "$GITHUB_OUTPUT"
+          else
+            python scripts/feed_activation.py decide --new "data/${AGENCY}.sqlite.zip" | tee -a "$GITHUB_OUTPUT"
+          fi
+
       - name: Create Archive Release
         if: env.RELEASE_CHANNEL == 'production' && steps.check_file.outputs.created == 'true'
         uses: softprops/action-gh-release@8a0cd651e5b2365bd640854a3fa5dfc70e4875f3 # v3
@@ -214,7 +229,7 @@ jobs:
           generate_release_notes: false
 
       - name: Create or Update Previous Release
-        if: steps.previous_asset.outputs.available == 'true'
+        if: steps.previous_asset.outputs.available == 'true' && steps.activation.outputs.action == 'publish'
         uses: softprops/action-gh-release@8a0cd651e5b2365bd640854a3fa5dfc70e4875f3 # v3
         with:
           tag_name: ${{ matrix.agency }}-previous
@@ -230,8 +245,33 @@ jobs:
           append_body: false
           generate_release_notes: false
 
+      - name: Stage Next Release
+        if: steps.activation.outputs.action == 'stage'
+        uses: softprops/action-gh-release@8a0cd651e5b2365bd640854a3fa5dfc70e4875f3 # v3
+        with:
+          tag_name: ${{ matrix.agency }}-next
+          name: ${{ matrix.agency }} Next ${{ steps.timestamp.outputs.value }} (service from ${{ steps.activation.outputs.feed_start }})
+          files: |
+            data/${{ matrix.agency }}.sqlite.zip
+            data/${{ matrix.agency }}.gtfs.zip
+          body_path: data/${{ matrix.agency }}.release-notes.md
+          draft: false
+          prerelease: true
+          make_latest: false
+          append_body: false
+          generate_release_notes: false
+
+      - name: Drop Superseded Next Release
+        if: steps.activation.outputs.action == 'publish'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if gh release view "${{ matrix.agency }}-next" --repo "${{ github.repository }}" > /dev/null 2>&1; then
+            gh release delete "${{ matrix.agency }}-next" --repo "${{ github.repository }}" --cleanup-tag --yes
+          fi
+
       - name: Create or Update Production Release
-        if: env.RELEASE_CHANNEL == 'production' && steps.check_file.outputs.created == 'true'
+        if: steps.activation.outputs.action == 'publish'
         uses: softprops/action-gh-release@8a0cd651e5b2365bd640854a3fa5dfc70e4875f3 # v3
         with:
           tag_name: ${{ matrix.agency }}
@@ -268,10 +308,13 @@ jobs:
           AGENCY: ${{ matrix.agency }}
           VALIDATION: ${{ steps.check_file.outcome }}
           CREATED: ${{ steps.check_file.outputs.created }}
+          ACTION: ${{ steps.activation.outputs.action }}
           JOB_STATUS: ${{ job.status }}
         run: |
           if [ "$JOB_STATUS" != "success" ] || [ "$VALIDATION" != "success" ]; then
             echo "Agency ${AGENCY} failed. Check the workflow and converter log." >> "$GITHUB_STEP_SUMMARY"
+          elif [ "$CREATED" = "true" ] && [ "$ACTION" = "stage" ]; then
+            echo "Agency ${AGENCY} produced a future-dated feed; staged as ${AGENCY}-next until its start date." >> "$GITHUB_STEP_SUMMARY"
           elif [ "$CREATED" = "true" ]; then
             echo "Agency ${AGENCY} produced and published a validated release artifact." >> "$GITHUB_STEP_SUMMARY"
           else

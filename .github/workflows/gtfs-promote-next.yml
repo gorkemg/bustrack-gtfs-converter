@@ -1,0 +1,108 @@
+name: GTFS Promote Next Feed
+
+# Promotes a feed staged as `{agency}-next` (a future-dated feed held back by gtfs-sync-release.yml while the
+# current production feed still covered today) to `{agency}` once its first service day has begun in the agency
+# time zone (scripts/feed_activation.py due). The replaced production asset becomes `{agency}-previous`.
+# Code is checked out from the `production` pointer, like every publishing workflow.
+
+on:
+  schedule:
+    # Shortly after local midnight: 07:30 UTC covers Eastern to Mountain time, 10:30 UTC Pacific to Hawaii.
+    - cron: '30 7 * * *'
+    - cron: '30 10 * * *'
+  workflow_dispatch:
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
+
+concurrency:
+  # Shares the production sync group so a promotion never races a release build.
+  group: gtfs-sync-release-production
+  cancel-in-progress: false
+
+jobs:
+  promote:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    outputs:
+      promoted: ${{ steps.promote.outputs.promoted }}
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: production
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.11'
+
+      - name: Promote Due Next Releases
+        id: promote
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          agencies=$(python3 -c 'import json, pathlib, re; ids = [e["id"] for e in json.loads(pathlib.Path("config/agencies.json").read_text(encoding="utf-8"))]; assert all(re.fullmatch(r"[a-z0-9][a-z0-9-]*", a) for a in ids); print(" ".join(ids))')
+          promoted=0
+          for agency in $agencies; do
+            next="${agency}-next"
+            if ! gh release view "$next" --repo "$REPO" > /dev/null 2>&1; then
+              continue
+            fi
+            work="promote/${agency}"
+            rm -rf "$work" && mkdir -p "$work/next" "$work/current"
+            gh release download "$next" --repo "$REPO" --pattern "${agency}.sqlite.zip" --pattern "${agency}.gtfs.zip" --dir "$work/next"
+            python scripts/feed_activation.py due --candidate "$work/next/${agency}.sqlite.zip" | tee "$work/due"
+            if ! grep -qx 'due=true' "$work/due"; then
+              echo "${agency}: staged feed not due yet ($(grep feed_start "$work/due"))." >> "$GITHUB_STEP_SUMMARY"
+              continue
+            fi
+            python scripts/validate_release.py "$agency" "$work/next/${agency}.sqlite.zip"
+
+            # Keep the replaced production feed as the rollback target.
+            if gh release download "$agency" --repo "$REPO" --pattern "${agency}.sqlite.zip" --dir "$work/current" 2>/dev/null; then
+              mv "$work/current/${agency}.sqlite.zip" "$work/current/${agency}-previous.sqlite.zip"
+              previous_notes="Rollback release captured from the prior production asset for ${agency} (promotion of ${next}).
+          Workflow run: ${RUN_URL}
+          Source: production"
+              if gh release view "${agency}-previous" --repo "$REPO" > /dev/null 2>&1; then
+                gh release upload "${agency}-previous" "$work/current/${agency}-previous.sqlite.zip" --repo "$REPO" --clobber
+                gh release edit "${agency}-previous" --repo "$REPO" --title "${agency} Previous $(date -u +%Y%m%d-%H%M)" --notes "$previous_notes"
+              else
+                gh release create "${agency}-previous" "$work/current/${agency}-previous.sqlite.zip" --repo "$REPO" --title "${agency} Previous $(date -u +%Y%m%d-%H%M)" --notes "$previous_notes" --latest=false
+              fi
+            fi
+
+            # The next release body carries the source_etag marker that change detection reads from {agency}.
+            gh release view "$next" --repo "$REPO" --json body --jq .body > "$work/body.md"
+            title="${agency} Production $(date -u +%Y%m%d-%H%M) (promoted ${next})"
+            if gh release view "$agency" --repo "$REPO" > /dev/null 2>&1; then
+              gh release upload "$agency" "$work/next/${agency}.sqlite.zip" "$work/next/${agency}.gtfs.zip" --repo "$REPO" --clobber
+              gh release edit "$agency" --repo "$REPO" --title "$title" --notes-file "$work/body.md" --prerelease=false --draft=false
+            else
+              gh release create "$agency" "$work/next/${agency}.sqlite.zip" "$work/next/${agency}.gtfs.zip" --repo "$REPO" --title "$title" --notes-file "$work/body.md" --latest=false
+            fi
+            gh release delete "$next" --repo "$REPO" --cleanup-tag --yes
+            echo "${agency}: promoted ${next} to ${agency} ($(grep feed_start "$work/due"))." >> "$GITHUB_STEP_SUMMARY"
+            promoted=$((promoted + 1))
+          done
+          echo "Promoted ${promoted} staged feed(s)." >> "$GITHUB_STEP_SUMMARY"
+          echo "promoted=${promoted}" >> "$GITHUB_OUTPUT"
+
+  # Routing must follow the timetable that clients now see.
+  motis:
+    needs: promote
+    if: needs.promote.outputs.promoted != '0'
+    uses: ./.github/workflows/motis-data.yml
+    permissions:
+      contents: write
+    secrets: inherit
+    with:
+      channel: production

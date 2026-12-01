@@ -25,6 +25,16 @@ To ensure zero-downtime and high reliability for mobile end-users, this reposito
 | **Previous** | `{agency}-previous` | Backup | Immediate rollback point in case of data inconsistencies. |
 | **Archive** | Draft release `{agency} Archive YYYYMMDD-HHMM` (untagged) | Historical | Immutable record for audit trails and regression testing. Stored as maintainer-only draft releases so archive runs do not clutter the tags page. |
 | **Beta** | `{agency}-prerelease` | Testing | Rolling pre-release built from the `staging` pointer for app-side testing. |
+| **Next** | `{agency}-next` | Staged | Future-dated feed held back until its first service day (see below). Pre-release, only exists while a feed is waiting. |
+
+### Future-dated feeds (`{agency}-next`)
+
+Agencies sometimes publish a feed whose service starts days later and that no longer contains the current service (UTA, 2026-11-25). Publishing it immediately would leave clients without departures until the start date. The production sync therefore decides per new feed (`scripts/feed_activation.py decide`, dates are service days in the feed's `agency_timezone`):
+
+- **stage** when the new feed starts after today *and* the current `{agency}` feed still covers today: the feed goes to the pre-release `{agency}-next`, `{agency}` and `{agency}-previous` stay untouched, and later cron runs skip the unchanged upstream feed (`matches_staged_next_release`).
+- **publish** otherwise, as before; an older `{agency}-next` is deleted because the new production feed supersedes it.
+
+`.github/workflows/gtfs-promote-next.yml` runs daily shortly after midnight US time. For every `{agency}-next` whose start date has begun (`feed_activation.py due`), it validates the asset, keeps the replaced production SQLite as `{agency}-previous`, uploads the staged assets and release notes (including the `source_etag` marker) to `{agency}`, deletes `{agency}-next` and rebuilds the production MOTIS data.
 
 Each agency release also carries `{agency}.gtfs.zip`: the same feed as a normalized GTFS archive (every field trimmed, times zero padded to `HH:MM:SS`). Routing engines consume it; UTA's source feed has times such as `" 4:15:00"` that strict parsers misread. The manual rollback restores only the SQLite asset.
 
@@ -186,6 +196,7 @@ The pipeline currently validates:
 - `deploy/routing/`: routing node setup and pull-based dataset updater
 - `data/`: generated runtime artifacts; keep only placeholder files in git
 - `.github/workflows/gtfs-sync-release.yml`: scheduled and config-triggered sync, validation, and archive/previous/production publishing with a dynamic agency matrix
+- `.github/workflows/gtfs-promote-next.yml`: daily promotion of staged future-dated feeds from `{agency}-next` to `{agency}`
 - `.github/workflows/rollback.yml`: manual rollback from `previous` to `production` with agency validation against `config/agencies.json`
 - `tests/test_convert.py`: standard-library regression tests
 
