@@ -63,6 +63,17 @@ jobs:
             --repo "${{ github.repository }}" \
             --clobber
 
+      - name: Roll Back Manifest
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          AGENCY: ${{ inputs.agency }}
+        run: |
+          # feeds.json: previous becomes current again (files are kept until the next publish prunes them).
+          # Cron and dispatch runs use this definition from main with pointer code that may predate the manifest.
+          if [ ! -x scripts/publish_manifest.sh ]; then echo "::notice::Pointer code has no feeds.json support yet; skipped."; exit 0; fi
+          scripts/publish_manifest.sh "$AGENCY" "$AGENCY" rollback
+
       - name: Report Rollback Result
         env:
           AGENCY: ${{ inputs.agency }}
