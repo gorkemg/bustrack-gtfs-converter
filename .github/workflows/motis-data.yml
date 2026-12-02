@@ -122,16 +122,23 @@ jobs:
         if: env.SKIP_BUILD != 'true'
         run: echo "OSM_WEEK=$(date -u +'%G-W%V')" >> "$GITHUB_ENV"
 
+      # Restore falls back to the newest older clip (restore-keys) so a Geofabrik outage does not fail the
+      # build: the street network barely changes week to week. The cache is saved only after a fresh
+      # download, so a fallback clip is never stored under the current week's key.
       - name: Restore OSM Clips
         if: env.SKIP_BUILD != 'true'
         id: osm_cache
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: osm/*-clip.osm.pbf
           key: osm-clips-${{ hashFiles('config/routing.json') }}-${{ env.OSM_WEEK }}
+          restore-keys: |
+            osm-clips-${{ hashFiles('config/routing.json') }}-
 
       - name: Download And Clip OSM
         if: env.SKIP_BUILD != 'true' && steps.osm_cache.outputs.cache-hit != 'true'
+        env:
+          CACHED_KEY: ${{ steps.osm_cache.outputs.cache-matched-key }}
         run: |
           mkdir -p osm
           python - <<'PY' > osm/sources.tsv
@@ -139,16 +146,41 @@ jobs:
           for agency in json.load(open("config/routing.json"))["agencies"]:
               print(f"{agency['id']}\t{agency['osm_url']}")
           PY
+          downloaded=true
           while IFS=$'\t' read -r agency url; do
-            curl --fail --location --retry 4 --retry-delay 10 --proto '=https' \
-              --output "osm/${agency}-source.osm.pbf" "$url"
+            if ! curl --fail --location --retry 4 --retry-delay 15 --retry-connrefused --proto '=https' \
+              --output "osm/${agency}-source.osm.pbf" "$url"; then
+              downloaded=false
+              break
+            fi
           done < osm/sources.tsv
-          python scripts/motis_build.py clip-commands | while read -r line; do
-            echo "+ $line"
-            $line
-          done
+          if [ "$downloaded" = true ]; then
+            python scripts/motis_build.py clip-commands | while read -r line; do
+              echo "+ $line"
+              $line
+            done
+            echo "OSM_FRESH=true" >> "$GITHUB_ENV"
+          else
+            missing=""
+            while IFS=$'\t' read -r agency url; do
+              [ -s "osm/${agency}-clip.osm.pbf" ] || missing="$missing $agency"
+            done < osm/sources.tsv
+            if [ -n "$missing" ]; then
+              echo "::error::OSM download failed and no cached clip exists for:$missing" >&2
+              exit 1
+            fi
+            echo "::warning::OSM download failed; building with the cached clip (${CACHED_KEY})."
+            echo "OSM download failed; used cached clip \`${CACHED_KEY}\`." >> "$GITHUB_STEP_SUMMARY"
+          fi
           rm -f osm/*-source.osm.pbf
           ls -la osm
+
+      - name: Save OSM Clips
+        if: env.SKIP_BUILD != 'true' && env.OSM_FRESH == 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: osm/*-clip.osm.pbf
+          key: osm-clips-${{ hashFiles('config/routing.json') }}-${{ env.OSM_WEEK }}
 
       - name: Merge OSM Clips
         if: env.SKIP_BUILD != 'true'
