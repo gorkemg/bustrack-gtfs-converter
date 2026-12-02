@@ -184,7 +184,8 @@ jobs:
         run: |
           mkdir -p previous-release
           if gh release view "${{ matrix.agency }}" --repo "${{ github.repository }}" --json assets > current_release.json 2>/dev/null; then
-            asset_name=$(python -c 'import json, pathlib; payload = json.loads(pathlib.Path("current_release.json").read_text(encoding="utf-8")); print(next((str(asset.get("name", "")) for asset in payload.get("assets", []) if str(asset.get("name", "")).endswith(".sqlite.zip")), ""))')
+            # Exact name: the release also holds content-addressed copies listed in feeds.json.
+            asset_name=$(AGENCY="${{ matrix.agency }}" python -c 'import json, os, pathlib; payload = json.loads(pathlib.Path("current_release.json").read_text(encoding="utf-8")); wanted = os.environ["AGENCY"] + ".sqlite.zip"; print(wanted if any(asset.get("name") == wanted for asset in payload.get("assets", [])) else "")')
             if [ -n "$asset_name" ]; then
               gh release download "${{ matrix.agency }}" --repo "${{ github.repository }}" --pattern "$asset_name" --dir previous-release --clobber
               mv "previous-release/$asset_name" "previous-release/${{ matrix.agency }}-previous.sqlite.zip"
@@ -261,6 +262,18 @@ jobs:
           append_body: false
           generate_release_notes: false
 
+      - name: List Staged Feed in Manifest
+        if: steps.activation.outputs.action == 'stage'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          AGENCY: ${{ matrix.agency }}
+        run: |
+          # The staged files go to {agency} under content-addressed names, so their URLs survive the promotion.
+          # Cron and dispatch runs use this definition from main with pointer code that may predate the manifest.
+          if [ ! -x scripts/publish_manifest.sh ]; then echo "::notice::Pointer code has no feeds.json support yet; skipped."; exit 0; fi
+          scripts/publish_manifest.sh "$AGENCY" "$AGENCY" next "data/${AGENCY}.sqlite.zip" "data/${AGENCY}.gtfs.zip"
+
       - name: Drop Superseded Next Release
         if: steps.activation.outputs.action == 'publish'
         env:
@@ -286,6 +299,17 @@ jobs:
           append_body: false
           generate_release_notes: false
 
+      - name: Update Production Manifest
+        if: steps.activation.outputs.action == 'publish'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          AGENCY: ${{ matrix.agency }}
+        run: |
+          # Cron and dispatch runs use this definition from main with pointer code that may predate the manifest.
+          if [ ! -x scripts/publish_manifest.sh ]; then echo "::notice::Pointer code has no feeds.json support yet; skipped."; exit 0; fi
+          scripts/publish_manifest.sh "$AGENCY" "$AGENCY" current "data/${AGENCY}.sqlite.zip" "data/${AGENCY}.gtfs.zip"
+
       - name: Create or Update Beta Prerelease
         if: env.RELEASE_CHANNEL == 'beta' && steps.check_file.outputs.created == 'true'
         uses: softprops/action-gh-release@8a0cd651e5b2365bd640854a3fa5dfc70e4875f3 # v3
@@ -301,6 +325,17 @@ jobs:
           make_latest: false
           append_body: false
           generate_release_notes: false
+
+      - name: Update Beta Manifest
+        if: env.RELEASE_CHANNEL == 'beta' && steps.check_file.outputs.created == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          AGENCY: ${{ matrix.agency }}
+        run: |
+          # Cron and dispatch runs use this definition from main with pointer code that may predate the manifest.
+          if [ ! -x scripts/publish_manifest.sh ]; then echo "::notice::Pointer code has no feeds.json support yet; skipped."; exit 0; fi
+          scripts/publish_manifest.sh "${AGENCY}-prerelease" "$AGENCY" current "data/${AGENCY}.sqlite.zip" "data/${AGENCY}.gtfs.zip"
 
       - name: Report Agency Result
         if: always()

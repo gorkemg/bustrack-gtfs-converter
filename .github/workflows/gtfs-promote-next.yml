@@ -89,6 +89,10 @@ jobs:
             else
               gh release create "$agency" "$work/next/${agency}.sqlite.zip" "$work/next/${agency}.gtfs.zip" --repo "$REPO" --title "$title" --notes-file "$work/body.md" --latest=false
             fi
+            # feeds.json: the staged feed becomes current (its files already sit in ${agency}), the old one previous.
+            if [ -x scripts/publish_manifest.sh ]; then  # pointer code may predate the manifest
+              scripts/publish_manifest.sh "$agency" "$agency" current "$work/next/${agency}.sqlite.zip" "$work/next/${agency}.gtfs.zip"
+            fi
             gh release delete "$next" --repo "$REPO" --cleanup-tag --yes
             echo "${agency}: promoted ${next} to ${agency} ($(grep feed_start "$work/due"))." >> "$GITHUB_STEP_SUMMARY"
             promoted=$((promoted + 1))

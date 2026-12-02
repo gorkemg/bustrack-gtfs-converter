@@ -51,6 +51,21 @@ class PublishingPipelineTest(unittest.TestCase):
         self.assertIn('"$TRIGGERING_ACTOR" != "gorkemg"', text)
         self.assertIn("^prod-[0-9]{8}-[0-9]{4}", text)
 
+    def test_every_feed_publication_updates_the_manifest(self):
+        sync = read("gtfs-sync-release.yml")
+        self.assertIn('publish_manifest.sh "$AGENCY" "$AGENCY" current', sync)
+        self.assertIn('publish_manifest.sh "$AGENCY" "$AGENCY" next', sync)
+        self.assertIn('publish_manifest.sh "${AGENCY}-prerelease" "$AGENCY" current', sync)
+        promote = read("gtfs-promote-next.yml")
+        # The manifest must move to the promoted files before {agency}-next disappears.
+        self.assertLess(promote.index('publish_manifest.sh "$agency" "$agency" current'),
+                        promote.index('gh release delete "$next"'))
+        self.assertIn('publish_manifest.sh "$AGENCY" "$AGENCY" rollback', read("rollback.yml"))
+
+    def test_previous_asset_is_picked_by_exact_name(self):
+        # The production release also holds content-addressed *.sqlite.zip copies listed in feeds.json.
+        self.assertNotIn('.endswith(".sqlite.zip")', read("gtfs-sync-release.yml"))
+
 
 if __name__ == "__main__":
     unittest.main()
