@@ -134,9 +134,13 @@ jobs:
             echo "Feeds unchanged since the current dataset; nothing to build." | tee -a "$GITHUB_STEP_SUMMARY"
           fi
 
+      # The clips depend only on each agency's id, OSM source and box: other routing.json fields (smoke
+      # trips, address points) must not throw the cached clips away.
       - name: Prepare OSM Cache Key
         if: env.SKIP_BUILD != 'true'
-        run: echo "OSM_WEEK=$(date -u +'%G-W%V')" >> "$GITHUB_ENV"
+        run: |
+          echo "OSM_WEEK=$(date -u +'%G-W%V')" >> "$GITHUB_ENV"
+          echo "OSM_CONFIG=$(python scripts/motis_build.py osm-cache-key)" >> "$GITHUB_ENV"
 
       # Restore falls back to the newest older clip (restore-keys) so a Geofabrik outage does not fail the
       # build: the street network barely changes week to week. The cache is saved only after a fresh
@@ -147,9 +151,9 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: osm/*-clip.osm.pbf
-          key: osm-clips-${{ hashFiles('config/routing.json') }}-${{ env.OSM_WEEK }}
+          key: osm-clips-${{ env.OSM_CONFIG }}-${{ env.OSM_WEEK }}
           restore-keys: |
-            osm-clips-${{ hashFiles('config/routing.json') }}-
+            osm-clips-${{ env.OSM_CONFIG }}-
 
       - name: Download And Clip OSM
         if: env.SKIP_BUILD != 'true' && steps.osm_cache.outputs.cache-hit != 'true'
@@ -162,10 +166,22 @@ jobs:
           for agency in json.load(open("config/routing.json"))["agencies"]:
               print(f"{agency['id']}\t{agency['osm_url']}")
           PY
+          # Geofabrik answers -latest with a redirect to the dated file whose Location says http://; follow
+          # the redirects one by one and keep every hop on https instead of allowing http.
+          resolve() {
+            local url=$1 location
+            for _ in 1 2 3 4 5; do
+              location=$(curl --silent --show-error --fail --head --proto '=https' --retry 4 --retry-delay 15 \
+                --output /dev/null --write-out '%{redirect_url}' "$url") || return 1
+              [ -z "$location" ] && break
+              url="https://${location#*://}"
+            done
+            printf '%s' "$url"
+          }
           downloaded=true
           while IFS=$'\t' read -r agency url; do
-            if ! curl --fail --location --retry 4 --retry-delay 15 --retry-connrefused --proto '=https' \
-              --output "osm/${agency}-source.osm.pbf" "$url"; then
+            if ! source_url=$(resolve "$url") || ! curl --fail --retry 4 --retry-delay 15 --retry-connrefused \
+              --proto '=https' --output "osm/${agency}-source.osm.pbf" "$source_url"; then
               downloaded=false
               break
             fi
@@ -196,7 +212,7 @@ jobs:
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: osm/*-clip.osm.pbf
-          key: osm-clips-${{ hashFiles('config/routing.json') }}-${{ env.OSM_WEEK }}
+          key: osm-clips-${{ env.OSM_CONFIG }}-${{ env.OSM_WEEK }}
 
       - name: Merge OSM Clips
         if: env.SKIP_BUILD != 'true'
