@@ -10,7 +10,12 @@
       "osm_url": "https://download.geofabrik.de/north-america/us/massachusetts-latest.osm.pbf",
       "bbox": [-72.9822, 41.8675, -72.1390, 42.5247],
       "realtime": [],
-      "smoke_trip": {"from": [42.3570, -72.5480], "to": [42.3909, -72.5253]}
+      "smoke_trip": {"from": [42.3570, -72.5480], "to": [42.3909, -72.5253]},
+      "address_points": {
+        "source": "massgis",
+        "service": "https://arcgisserver.digital.mass.gov/arcgisserver/rest/services/AGOL/MassGIS_Master_Address_Points/MapServer/0",
+        "bbox_filter": true
+      }
     },
     {
       "id": "uta",
@@ -21,7 +26,18 @@
         "https://apps.rideuta.com/tms/gtfs/TripUpdate",
         "https://apps.rideuta.com/tms/gtfs/Alert"
       ],
-      "smoke_trip": {"from": [40.7247, -111.8569], "to": [40.7623, -111.8460]}
+      "smoke_trip": {"from": [40.7247, -111.8569], "to": [40.7623, -111.8460]},
+      "address_points": {
+        "source": "ugrc",
+        "service": "https://services1.arcgis.com/99lidPhWCzftIe9K/ArcGIS/rest/services/UtahAddressPoints/FeatureServer/0",
+        "where": [
+          "CountyID = '49035'",
+          "CountyID = '49049'",
+          "CountyID = '49011'",
+          "CountyID = '49057'",
+          "CountyID IN ('49003','49005','49023','49027','49029','49039','49043','49045','49051')"
+        ]
+      }
     }
   ]
 }
