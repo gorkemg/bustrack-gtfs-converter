@@ -125,7 +125,7 @@ class StreetsPackTests(unittest.TestCase):
         self.assertLess(workflow.index("name: Build Street Packs"), workflow.index("name: Publish Street Packs"))
         self.assertIn('scripts/publish_streets.sh "${agency}${suffix}" "$agency"', workflow)
         self.assertIn("--format ustar", workflow)
-        self.assertIn("grep -qx streets.json", workflow)  # first run builds even when feeds are unchanged
+        self.assertIn("for manifest in streets.json places.json", workflow)  # first run builds even when feeds are unchanged
 
 
 if __name__ == "__main__":
