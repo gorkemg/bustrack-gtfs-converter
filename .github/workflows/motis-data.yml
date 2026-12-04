@@ -344,6 +344,46 @@ jobs:
             scripts/publish_streets.sh "${agency}${suffix}" "$agency" "streets/${agency}.tar.xz" "$MOTIS_VERSION" "$unpacked" "$osm_ts"
           done
 
+      # Authoritative address points (scripts/address_points.py: MassGIS, UGRC) fill in the house numbers OSM
+      # lacks. Fetched once a week like the OSM clips; if a state server is down, last week's points (or none)
+      # are used and the pack's attribution follows what it actually contains.
+      - name: Restore Address Points
+        if: env.SKIP_BUILD != 'true'
+        id: address_cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: address-points/*.geojsonseq
+          key: address-points-${{ hashFiles('config/routing.json', 'scripts/address_points.py') }}-${{ env.OSM_WEEK }}
+          restore-keys: |
+            address-points-${{ hashFiles('config/routing.json', 'scripts/address_points.py') }}-
+
+      - name: Fetch Address Points
+        if: env.SKIP_BUILD != 'true' && steps.address_cache.outputs.cache-hit != 'true'
+        timeout-minutes: 15
+        run: |
+          mkdir -p address-points
+          fresh=true
+          for agency in $(python -c 'import json; print(" ".join(a["id"] for a in json.load(open("config/routing.json"))["agencies"]))'); do
+            if python scripts/address_points.py fetch --agency "$agency" --out "address-points/${agency}.new" \
+              | tee -a "$GITHUB_STEP_SUMMARY"; then
+              mv "address-points/${agency}.new" "address-points/${agency}.geojsonseq"
+            else
+              fresh=false
+              rm -f "address-points/${agency}.new"
+              echo "::warning::Address points for ${agency} could not be fetched; using the cached ones, if any."
+              [ -f "address-points/${agency}.geojsonseq" ] || : > "address-points/${agency}.geojsonseq"
+            fi
+          done
+          echo "ADDRESS_POINTS_FRESH=${fresh}" >> "$GITHUB_ENV"
+          ls -la address-points
+
+      - name: Save Address Points
+        if: env.SKIP_BUILD != 'true' && env.ADDRESS_POINTS_FRESH == 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: address-points/*.geojsonseq
+          key: address-points-${{ hashFiles('config/routing.json', 'scripts/address_points.py') }}-${{ env.OSM_WEEK }}
+
       # Places packs for offline address search: addresses, streets and named places of the whole agency clip
       # (its bounding box, not the street pack's stop buffer: destinations out of walking range are searched
       # too), cities from its municipal boundaries (scripts/places_pack.py).
@@ -361,14 +401,19 @@ jobs:
             osmium export --overwrite -f geojsonseq --geometry-types polygon "$dir/boundaries.osm.pbf" \
               -o "$dir/boundaries.geojsonseq"
             osm_ts=$(osmium fileinfo -e -g data.timestamp.last "osm/${agency}-clip.osm.pbf" || true)
+            points=()
+            source=$(python -c 'import json,sys; a={x["id"]: x for x in json.load(open("config/routing.json"))["agencies"]}[sys.argv[1]]; print((a.get("address_points") or {}).get("source", ""))' "$agency")
+            if [ -n "$source" ] && [ -s "address-points/${agency}.geojsonseq" ]; then
+              points=(--addresses "address-points/${agency}.geojsonseq" --address-source "$source")
+            fi
             python scripts/places_pack.py build --agency "$agency" --features "$dir/features.geojsonseq" \
-              --boundaries "$dir/boundaries.geojsonseq" --osm-timestamp "$osm_ts" --out "$dir/pack/places.sqlite" \
-              | tee -a "$GITHUB_STEP_SUMMARY"
-            python scripts/places_pack.py copyright --out "$dir/pack/COPYRIGHT.txt"
+              --boundaries "$dir/boundaries.geojsonseq" --osm-timestamp "$osm_ts" "${points[@]}" \
+              --out "$dir/pack/places.sqlite" | tee -a "$GITHUB_STEP_SUMMARY"
+            used=$(python scripts/places_pack.py copyright --pack "$dir/pack/places.sqlite" --out "$dir/pack/COPYRIGHT.txt")
             unpacked=$(du -sb "$dir/pack" | cut -f1)
             tar --format ustar --owner 0 --group 0 --numeric-owner -C "$dir/pack" -cf - COPYRIGHT.txt places.sqlite \
               | xz -9e -T0 > "places/${agency}.tar.xz"
-            printf '%s\t%s\n' "$unpacked" "$osm_ts" > "places/${agency}.meta"
+            printf '%s\t%s\t%s\n' "$unpacked" "$osm_ts" "$used" > "places/${agency}.meta"
             echo "${agency} places pack: $(du -h "places/${agency}.tar.xz" | cut -f1) download, $(du -sh "$dir/pack" | cut -f1) unpacked" \
               | tee -a "$GITHUB_STEP_SUMMARY"
           done
@@ -382,6 +427,7 @@ jobs:
           suffix=""
           if [ "$CHANNEL" = "beta" ]; then suffix="-prerelease"; fi
           for agency in $(python -c 'import json; print(" ".join(a["id"] for a in json.load(open("config/routing.json"))["agencies"]))'); do
-            IFS=$'\t' read -r unpacked osm_ts < "places/${agency}.meta"
-            scripts/publish_places.sh "${agency}${suffix}" "$agency" "places/${agency}.tar.xz" "$unpacked" "$osm_ts"
+            IFS=$'\t' read -r unpacked osm_ts address_source < "places/${agency}.meta"
+            scripts/publish_places.sh "${agency}${suffix}" "$agency" "places/${agency}.tar.xz" "$unpacked" "$osm_ts" \
+              "$address_source"
           done

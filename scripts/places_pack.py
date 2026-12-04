@@ -61,11 +61,14 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 try:
+    from scripts.address_points import SOURCES as ADDRESS_SOURCES
     from scripts.streets_pack import ATTRIBUTION, COPYRIGHT, LICENSE, sha256_of
 except ImportError:  # run as `python scripts/places_pack.py`
+    from address_points import SOURCES as ADDRESS_SOURCES
     from streets_pack import ATTRIBUTION, COPYRIGHT, LICENSE, sha256_of
 
 SCHEMA_VERSION = 1
+POINT_DUPLICATE_DEGREES = 0.0015  # ~170 m: an address point this close to OSM's same number and street is that house
 FORMAT = "places-v1"
 KIND_STREET, KIND_POI, KIND_PLACE = 1, 2, 3
 
@@ -137,6 +140,20 @@ def micro(value: float) -> int:
 
 def cell(lat: int, lon: int) -> int:
     return (lat // 1000) * 1_000_000 + (lon // 1000)
+
+
+STREET_TYPE_WORDS = {"street", "avenue", "road", "drive", "boulevard", "lane", "court", "place", "parkway", "highway",
+                     "circle", "terrace", "square", "trail", "cove", "alley", "way", "loop", "row", "run", "plaza"}
+DIRECTIONS = ("north", "south", "east", "west", "northeast", "northwest", "southeast", "southwest")
+
+
+def split_direction(search: str) -> tuple[str, str]:
+    """('west', 'zaffre hills lane') for 'west zaffre hills lane'; ('', name) without a leading direction.
+    A lone direction ("North Street" is 'north street') stays the name."""
+    first, _, rest = search.partition(" ")
+    if first in DIRECTIONS and rest and rest not in STREET_TYPE_WORDS:
+        return first, rest
+    return "", search
 
 
 def housenumbers(value: str) -> list[str]:
@@ -297,7 +314,10 @@ class Containers:
 
 
 def build(features: Path, boundaries_path: Path | None, out: Path, agency: str, osm_timestamp: str,
-          now: datetime) -> dict:
+          now: datetime, address_points: Path | None = None, address_source: str | None = None) -> dict:
+    """`address_points` (scripts/address_points.py) add the house numbers OSM lacks: they come after
+    OSM's own, so a number OSM has on a street keeps OSM's position, and take their city from the
+    boundaries like every untagged address."""
     bounds = Boundaries()
     if boundaries_path:
         for tags, geometry in read_features(boundaries_path):
@@ -330,6 +350,14 @@ def build(features: Path, boundaries_path: Path | None, out: Path, agency: str, 
             label = f'{tags["addr:housenumber"]} {street}' if tags.get("addr:housenumber") and street else None
             extra = containers.around(lat, lon, name) + categories(tags) + [tags.get("addr:postcode") or ""]
             pois.append((name, label, tags.get("addr:city"), lat, lon, weight, extra, names(tags, *ALIAS_KEYS)))
+    osm_addresses = len(addresses)
+    if address_points:
+        for tags, geometry in read_features(address_points):
+            if tags.get("addr:housenumber") and tags.get("addr:street") and geometry["type"] == "Point":
+                lon, lat = geometry["coordinates"][:2]
+                addresses.append((tags["addr:housenumber"], tags["addr:street"], None, tags.get("addr:postcode"),
+                                  lat, lon))
+    points_used = len(addresses) > osm_addresses
 
     town_grid: dict[tuple[int, int], list[tuple[str, float, float]]] = {}
     for town in towns:
@@ -376,6 +404,8 @@ def build(features: Path, boundaries_path: Path | None, out: Path, agency: str, 
             "generated_at": now.astimezone(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")}
     if osm_timestamp:
         meta["osm_timestamp"] = osm_timestamp
+    if points_used and address_source:
+        meta["address_source"] = address_source
     db.executemany("INSERT INTO meta VALUES (?, ?)", meta.items())
     db.executemany("INSERT INTO abbreviation VALUES (?, ?)", sorted(ABBREVIATIONS.items()))
 
@@ -426,16 +456,53 @@ def build(features: Path, boundaries_path: Path | None, out: Path, agency: str, 
         street_ids[key] = insert(KIND_STREET, name, city, city, lat, lon, 0.3, sorted(postcodes.get(key, ())),
                                  street_aliases[(name, city)])
 
-    numbers = 0
-    for number, street, city, _, lat, lon in located:
+    # A point is OSM's house when OSM has its number on a street of that name nearby, whatever city
+    # each names: OSM's addr:city is often the postal village ("Florence"), the boundaries name the
+    # town ("Northampton"). Utah's points put the grid direction before every name ("W Zaffre Hills
+    # Ln") where OSM mostly has none, so a direction only one side has does not tell houses apart.
+    osm_numbers: dict[tuple[str, str], list[tuple[float, float, bool]]] = {}
+    for number, street, _, _, lat, lon in located[:osm_addresses]:
+        direction, core = split_direction(canonical(street))
+        for value in housenumbers(number):
+            osm_numbers.setdefault((core, value.lower()), []).append((lat, lon, direction))
+    undirected = {(split_direction(search)[1], city_key): street_id
+                  for (search, city_key), street_id in street_ids.items() if not split_direction(search)[0]}
+
+    def known_nearby(street: str, value: str, lat: float, lon: float) -> bool:
+        direction, core = split_direction(canonical(street))
+        scale = math.cos(math.radians(lat))
+        return any((olat - lat) ** 2 + ((olon - lon) * scale) ** 2 < POINT_DUPLICATE_DEGREES ** 2
+                   and (odirection == direction or not odirection or not direction)
+                   for olat, olon, odirection in osm_numbers.get((core, value.lower()), ()))
+
+    numbers, point_numbers, point_streets, point_duplicates = 0, 0, 0, 0
+    directions: dict[int, set[str]] = {}  # street entry -> grid directions its points add to `area`
+    for index, (number, street, city, _, lat, lon) in enumerate(located):
+        from_points = index >= osm_addresses
         key = (canonical(street), canonical(city))
         street_id = street_ids.get(key)
+        if from_points:
+            values = [v for v in housenumbers(number) if not known_nearby(street, v, lat, lon)]
+            point_duplicates += len(housenumbers(number)) - len(values)
+            if not values:
+                continue
+            direction, core = split_direction(key[0])
+            if street_id is None and direction and (core, key[1]) in undirected:
+                street_id = undirected[(core, key[1])]  # "W Zaffre Hills Ln" is OSM's "Zaffre Hills Lane"
+                directions.setdefault(street_id, set()).add(direction)
         if street_id is None:  # addressed but the street is outside the clip or unnamed there
             street_id = street_ids[key] = insert(KIND_STREET, street, city, city, lat, lon, 0.3,
                                                  sorted(postcodes.get(key, ())))
-        for value in housenumbers(number):
-            numbers += db.execute("INSERT OR IGNORE INTO housenumber VALUES (?, ?, ?, ?, ?)",
-                                  (street_id, value, micro(lat), micro(lon), cell(micro(lat), micro(lon)))).rowcount
+            point_streets += from_points
+        for value in (values if from_points else housenumbers(number)):
+            added = db.execute("INSERT OR IGNORE INTO housenumber VALUES (?, ?, ?, ?, ?)",
+                               (street_id, value, micro(lat), micro(lon), cell(micro(lat), micro(lon)))).rowcount
+            numbers += added
+            point_numbers += added if from_points else 0
+    for street_id, words in directions.items():  # "1450 w zaffre hills ln" then matches every word
+        db.execute("""UPDATE entry SET area = trim(coalesce(area, '') || ' ' || ?)
+                      WHERE kind = ? AND (name, detail) IS (SELECT name, detail FROM entry WHERE id = ?)""",
+                   (" ".join(sorted(words)), KIND_STREET, street_id))
 
     for name, label, tagged_city, lat, lon, weight, extra, aliases in pois:
         city = city_of(lat, lon, tagged_city)
@@ -456,6 +523,10 @@ def build(features: Path, boundaries_path: Path | None, out: Path, agency: str, 
     return {"streets": kinds.get(KIND_STREET, 0), "pois": kinds.get(KIND_POI, 0), "places": kinds.get(KIND_PLACE, 0),
             "housenumbers": numbers, "boundaries": len(bounds.items), "containers": len(containers.areas.items),
             "aliases": aliases_written,
+            "address_points": {"source": address_source if points_used else None,
+                               "read": len(addresses) - osm_addresses,
+                               "housenumbers": point_numbers, "streets": point_streets,
+                               "osm_nearby": point_duplicates},
             "city_sources": city_sources}
 
 
@@ -464,9 +535,32 @@ def pack_pattern(agency: str) -> re.Pattern[str]:
     return re.compile(rf"^{re.escape(agency)}-places-\d{{8}}-[0-9a-f]{{8}}\.tar\.xz$")
 
 
+def sources(address_source: str | None) -> list[dict]:
+    """Every data source in a pack, OSM first, with its license and attribution line."""
+    listed = [{"name": "OpenStreetMap", "license": LICENSE, "attribution": ATTRIBUTION}]
+    if address_source:
+        source = ADDRESS_SOURCES[address_source]
+        listed.append({"name": address_source, "license": source["license"], "attribution": source["attribution"]})
+    return listed
+
+
+def copyright_text(address_source: str | None) -> str:
+    return COPYRIGHT + ("\n" + ADDRESS_SOURCES[address_source]["copyright"] if address_source else "")
+
+
+def pack_address_source(pack: Path) -> str | None:
+    db = sqlite3.connect(f"file:{pack}?mode=ro", uri=True)
+    try:
+        row = db.execute("SELECT value FROM meta WHERE key = 'address_source'").fetchone()
+    finally:
+        db.close()
+    return row[0] if row else None
+
+
 def describe(agency: str, pack: Path, base_url: str, unpacked_size: int, osm_timestamp: str,
-             now: datetime) -> tuple[dict, str]:
-    """Return places.json and the content-addressed asset name of `pack`."""
+             now: datetime, address_source: str | None = None) -> tuple[dict, str]:
+    """Return places.json and the content-addressed asset name of `pack`. `license` and `attribution`
+    cover every source (an SPDX expression, one line); `sources` lists them one by one."""
     digest = sha256_of(pack)
     name = f"{agency}-places-{now.astimezone(timezone.utc):%Y%m%d}-{digest[:8]}.tar.xz"
     manifest = {
@@ -474,8 +568,9 @@ def describe(agency: str, pack: Path, base_url: str, unpacked_size: int, osm_tim
         "agency": agency,
         "format": FORMAT,
         "generated_at": now.astimezone(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z"),
-        "license": LICENSE,
-        "attribution": ATTRIBUTION,
+        "license": " AND ".join(s["license"] for s in sources(address_source)),
+        "attribution": "; ".join(s["attribution"] for s in sources(address_source)),
+        "sources": sources(address_source),
         "asset": {"name": name, "url": f"{base_url.rstrip('/')}/{name}", "sha256": digest, "size": pack.stat().st_size},
         "unpacked_size": unpacked_size,
     }
@@ -499,9 +594,12 @@ def main(argv: list[str] | None = None) -> int:
     build_cmd.add_argument("--features", type=Path, required=True, help="addresses, streets, places, POIs")
     build_cmd.add_argument("--boundaries", type=Path, help="boundary=administrative polygons")
     build_cmd.add_argument("--osm-timestamp", default="")
+    build_cmd.add_argument("--addresses", type=Path, help="address points (scripts/address_points.py fetch)")
+    build_cmd.add_argument("--address-source", choices=sorted(ADDRESS_SOURCES), help="where --addresses come from")
     build_cmd.add_argument("--out", type=Path, required=True)
 
-    copyright_cmd = sub.add_parser("copyright", help="write COPYRIGHT.txt")
+    copyright_cmd = sub.add_parser("copyright", help="write COPYRIGHT.txt; print the pack's address source")
+    copyright_cmd.add_argument("--pack", type=Path, help="places.sqlite, for its address source")
     copyright_cmd.add_argument("--out", type=Path, required=True)
 
     describe_cmd = sub.add_parser("describe", help="write places.json and the renamed pack")
@@ -510,6 +608,7 @@ def main(argv: list[str] | None = None) -> int:
     describe_cmd.add_argument("--base-url", required=True, help="https://github.com/{repo}/releases/download/{tag}")
     describe_cmd.add_argument("--unpacked-size", type=int, required=True)
     describe_cmd.add_argument("--osm-timestamp", default="")
+    describe_cmd.add_argument("--address-source", default="", help="the pack's address source, if any")
     describe_cmd.add_argument("--out-dir", type=Path, required=True)
 
     prune = sub.add_parser("prune", help="print packs places.json no longer lists")
@@ -519,13 +618,15 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     if args.command == "build":
         stats = build(args.features, args.boundaries, args.out, args.agency, args.osm_timestamp,
-                      datetime.now(timezone.utc))
+                      datetime.now(timezone.utc), args.addresses, args.address_source)
         print(json.dumps(stats))
     elif args.command == "copyright":
-        args.out.write_text(COPYRIGHT, encoding="utf-8")
+        source = pack_address_source(args.pack) if args.pack else None
+        args.out.write_text(copyright_text(source), encoding="utf-8")
+        print(source or "")
     elif args.command == "describe":
         manifest, name = describe(args.agency, args.pack, args.base_url, args.unpacked_size, args.osm_timestamp,
-                                  datetime.now(timezone.utc))
+                                  datetime.now(timezone.utc), args.address_source or None)
         args.out_dir.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(args.pack, args.out_dir / name)
         (args.out_dir / "places.json").write_text(json.dumps(manifest, indent=2, ensure_ascii=False) + "\n",

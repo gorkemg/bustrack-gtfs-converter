@@ -141,6 +141,19 @@ class PlacesPackTests(unittest.TestCase):
         self.assertIn('osmium tags-filter --overwrite "osm/${agency}-clip.osm.pbf" \\\n', places_step)
         self.assertNotIn("streets.osm.pbf", places_step)  # the whole agency clip, not the stop buffer
 
+    def test_workflow_feeds_address_points_into_the_pack_and_its_attribution(self) -> None:
+        workflow = (ROOT / ".github" / "workflows" / "motis-data.yml").read_text(encoding="utf-8")
+        order = ["name: Restore Address Points", "name: Fetch Address Points", "name: Save Address Points",
+                 "name: Build Places Packs", "name: Publish Places Packs"]
+        self.assertEqual([workflow.index(n) for n in order], sorted(workflow.index(n) for n in order))
+        places_step = workflow[workflow.index("name: Build Places Packs"):workflow.index("name: Publish Places Packs")]
+        self.assertIn('--address-source "$source"', places_step)
+        self.assertIn('copyright --pack "$dir/pack/places.sqlite"', places_step)
+        self.assertIn('"$unpacked" "$osm_ts" "$used"', places_step)
+        self.assertIn('"$address_source"', workflow[workflow.index("name: Publish Places Packs"):])
+        publish = (ROOT / "scripts" / "publish_places.sh").read_text(encoding="utf-8")
+        self.assertIn('--address-source "$address_source"', publish)
+
 
 CAMPUS = [[-72.54, 42.38], [-72.52, 42.38], [-72.52, 42.40], [-72.54, 42.40], [-72.54, 42.38]]
 STRIP = [[-72.50, 42.30], [-72.49, 42.30], [-72.49, 42.31], [-72.50, 42.31], [-72.50, 42.30]]
@@ -225,3 +238,136 @@ class PlacesEnrichmentTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class PlacesAddressPointsTests(unittest.TestCase):
+    """Authoritative address points fill in the house numbers OSM lacks."""
+
+    def setUp(self) -> None:
+        self.work = Path(tempfile.mkdtemp())
+        features = [
+            feature({"highway": "residential", "name": "Main Street"}, line((42.380, -72.525), (42.380, -72.515))),
+            feature({"addr:housenumber": "12", "addr:street": "Main Street"}, point(42.3801, -72.5201)),
+            # OSM names the postal village; the boundary says Testtown.
+            feature({"addr:housenumber": "20", "addr:street": "Main Street", "addr:city": "Florence"},
+                    point(42.3801, -72.5180)),
+        ]
+        (self.work / "features.geojsonseq").write_text("".join(features), encoding="utf-8")
+        (self.work / "boundaries.geojsonseq").write_text(feature(
+            {"boundary": "administrative", "admin_level": "8", "name": "Testtown"},
+            {"type": "Polygon", "coordinates": [TOWN]}), encoding="utf-8")
+        points = [
+            feature({"addr:housenumber": "12", "addr:street": "Main Street"}, point(42.38012, -72.52012)),  # OSM's
+            feature({"addr:housenumber": "14", "addr:street": "Main Street", "addr:postcode": "01062"},
+                    point(42.3802, -72.5195)),
+            feature({"addr:housenumber": "20", "addr:street": "Main Street"}, point(42.38015, -72.51805)),  # OSM's
+            feature({"addr:housenumber": "5", "addr:street": "Oak Lane"}, point(42.385, -72.522)),
+            feature({"addr:street": "Oak Lane"}, point(42.385, -72.522)),  # no number
+        ]
+        (self.work / "points.geojsonseq").write_text("".join(points), encoding="utf-8")
+        self.db_path = self.work / "places.sqlite"
+        self.stats = pp.build(self.work / "features.geojsonseq", self.work / "boundaries.geojsonseq", self.db_path,
+                              "pvta", "", NOW, self.work / "points.geojsonseq", "massgis")
+        self.db = sqlite3.connect(self.db_path)
+
+    def tearDown(self) -> None:
+        self.db.close()
+
+    def numbers(self, street: str, city: str = "Testtown") -> dict[str, tuple[int, int]]:
+        return {n: (lat, lon) for n, lat, lon in self.db.execute(
+            "SELECT h.number, h.lat, h.lon FROM housenumber h JOIN entry e ON e.id = h.street "
+            "WHERE e.name = ? AND e.detail = ?", (street, city))}
+
+    def test_points_add_missing_numbers_and_keep_osm_positions(self) -> None:
+        main = self.numbers("Main Street")
+        self.assertEqual(sorted(main), ["12", "14"])
+        self.assertEqual(main["12"], (42_380_100, -72_520_100))  # OSM's position wins
+        self.assertEqual(self.numbers("Oak Lane"), {"5": (42_385_000, -72_522_000)})
+        self.assertEqual(self.stats["address_points"],
+                         {"source": "massgis", "read": 4, "housenumbers": 2, "streets": 1, "osm_nearby": 2})
+
+    def test_a_point_near_osm_number_in_another_city_entry_is_not_repeated(self) -> None:
+        self.assertEqual(sorted(self.numbers("Main Street", "Florence")), ["20"])
+        self.assertNotIn("20", self.numbers("Main Street"))
+
+    def test_points_take_their_city_from_boundaries_and_add_postcodes(self) -> None:
+        oak = self.db.execute("SELECT detail FROM entry WHERE name = 'Oak Lane'").fetchone()
+        self.assertEqual(oak, ("Testtown",))
+        area = self.db.execute("SELECT area FROM entry WHERE name = 'Main Street' AND detail = 'Testtown'").fetchone()[0]
+        self.assertIn("01062", area)
+
+    def test_attribution_follows_the_pack(self) -> None:
+        self.assertEqual(pp.pack_address_source(self.db_path), "massgis")
+        copyright_path = self.work / "COPYRIGHT.txt"
+        with redirect_stdout(io.StringIO()) as stdout:
+            pp.main(["copyright", "--pack", str(self.db_path), "--out", str(copyright_path)])
+        self.assertEqual(stdout.getvalue().strip(), "massgis")
+        text = copyright_path.read_text(encoding="utf-8")
+        self.assertTrue(text.startswith(pp.COPYRIGHT))
+        self.assertIn("MassGIS (Bureau of Geographic Information)", text)
+
+        pack = self.work / "uta.tar.xz"
+        pack.write_bytes(b"pack")
+        manifest, _ = pp.describe("uta", pack, "https://x.test/uta", 4, "", NOW, "ugrc")
+        self.assertEqual(manifest["license"], "ODbL-1.0 AND CC-BY-4.0")
+        self.assertEqual(manifest["attribution"],
+                         "© OpenStreetMap contributors; Address points: Utah Geospatial Resource Center (UGRC), CC BY 4.0")
+        self.assertEqual([s["name"] for s in manifest["sources"]], ["OpenStreetMap", "ugrc"])
+
+    def test_without_points_the_pack_names_osm_alone(self) -> None:
+        plain = self.work / "plain.sqlite"
+        stats = pp.build(self.work / "features.geojsonseq", None, plain, "pvta", "", NOW,
+                         None, "massgis")
+        self.assertEqual(stats["address_points"]["source"], None)
+        self.assertIsNone(pp.pack_address_source(plain))
+        self.assertEqual(pp.copyright_text(None), pp.COPYRIGHT)
+        pack = self.work / "p.tar.xz"
+        pack.write_bytes(b"p")
+        manifest, _ = pp.describe("pvta", pack, "https://x.test/p", 1, "", NOW)
+        self.assertEqual((manifest["license"], manifest["attribution"]), (pp.LICENSE, pp.ATTRIBUTION))
+
+
+class PlacesGridDirectionTests(unittest.TestCase):
+    """Utah's points put a grid direction before names OSM writes without one."""
+
+    def setUp(self) -> None:
+        self.work = Path(tempfile.mkdtemp())
+        features = [
+            feature({"highway": "residential", "name": "Zaffre Hills Lane"}, line((42.380, -72.525), (42.380, -72.515))),
+            feature({"highway": "residential", "name": "East 600 South"}, line((42.385, -72.525), (42.385, -72.515))),
+            feature({"addr:housenumber": "10", "addr:street": "Zaffre Hills Lane"}, point(42.3801, -72.5201)),
+        ]
+        (self.work / "features.geojsonseq").write_text("".join(features), encoding="utf-8")
+        (self.work / "boundaries.geojsonseq").write_text(feature(
+            {"boundary": "administrative", "admin_level": "8", "name": "Testtown"},
+            {"type": "Polygon", "coordinates": [TOWN]}), encoding="utf-8")
+        points = [
+            feature({"addr:housenumber": "10", "addr:street": "West Zaffre Hills Lane"}, point(42.38011, -72.52011)),
+            feature({"addr:housenumber": "14", "addr:street": "West Zaffre Hills Lane"}, point(42.3802, -72.5195)),
+            feature({"addr:housenumber": "20", "addr:street": "West 600 South"}, point(42.3851, -72.5240)),
+        ]
+        (self.work / "points.geojsonseq").write_text("".join(points), encoding="utf-8")
+        self.db_path = self.work / "places.sqlite"
+        self.stats = pp.build(self.work / "features.geojsonseq", self.work / "boundaries.geojsonseq", self.db_path,
+                              "uta", "", NOW, self.work / "points.geojsonseq", "ugrc")
+        self.db = sqlite3.connect(self.db_path)
+
+    def tearDown(self) -> None:
+        self.db.close()
+
+    def test_split_direction(self) -> None:
+        self.assertEqual(pp.split_direction("west zaffre hills lane"), ("west", "zaffre hills lane"))
+        self.assertEqual(pp.split_direction("north street"), ("", "north street"))
+        self.assertEqual(pp.split_direction("main street"), ("", "main street"))
+
+    def test_a_directed_point_joins_the_undirected_osm_street(self) -> None:
+        rows = self.db.execute("SELECT e.name, h.number FROM housenumber h JOIN entry e ON e.id = h.street "
+                               "ORDER BY e.name, h.number").fetchall()
+        self.assertEqual(rows, [("West 600 South", "20"), ("Zaffre Hills Lane", "10"), ("Zaffre Hills Lane", "14")])
+        area = self.db.execute("SELECT area FROM entry WHERE name = 'Zaffre Hills Lane'").fetchone()[0]
+        self.assertTrue(area.endswith("west"))  # "14 w zaffre hills ln" matches every word
+        self.assertEqual(self.stats["address_points"]["osm_nearby"], 1)  # 10 W Zaffre Hills is OSM's 10
+
+    def test_another_direction_is_another_street(self) -> None:
+        east = self.db.execute("SELECT area FROM entry WHERE name = 'East 600 South'").fetchone()[0]
+        self.assertNotIn("west", east)
