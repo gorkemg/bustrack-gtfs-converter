@@ -202,6 +202,17 @@ def cmd_config(args: argparse.Namespace) -> int:
     return 0
 
 
+def osm_cache_key(config: dict) -> str:
+    """Changes exactly when the clips would: an agency's id, OSM source or box."""
+    clips = [[a["id"], a["osm_url"], a["bbox"]] for a in config["agencies"]]
+    return hashlib.sha256(json.dumps(clips, separators=(",", ":")).encode()).hexdigest()[:16]
+
+
+def cmd_osm_cache_key(args: argparse.Namespace) -> int:
+    print(osm_cache_key(load_routing_config(args.routing)))
+    return 0
+
+
 def cmd_clip_commands(args: argparse.Namespace) -> int:
     config = load_routing_config(args.routing)
     for command in osm_clip_commands(config):
@@ -254,6 +265,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p_config.set_defaults(func=cmd_config)
     p_clip = sub.add_parser("clip-commands", help="print osmium extract commands")
     p_clip.set_defaults(func=cmd_clip_commands)
+    p_key = sub.add_parser("osm-cache-key", help="print the cache key part of the OSM clips")
+    p_key.set_defaults(func=cmd_osm_cache_key)
     p_smoke = sub.add_parser("smoke", help="query a running MOTIS server")
     p_smoke.add_argument("--base-url", default="http://127.0.0.1:8080")
     p_smoke.add_argument("--timeout", type=float, default=120)

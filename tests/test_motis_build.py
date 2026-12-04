@@ -50,6 +50,22 @@ class MotisBuildTests(unittest.TestCase):
         self.assertIn("-72.9822,41.8675,-72.139,42.5247", commands[0])
         self.assertEqual(commands[0][-1], "osm/pvta-clip.osm.pbf")
 
+    def test_osm_cache_key_follows_only_what_the_clips_depend_on(self) -> None:
+        key = motis_build.osm_cache_key(self.config)
+        other = copy.deepcopy(self.config)
+        other["agencies"][0]["smoke_trip"] = {"from": [0, 0], "to": [1, 1]}
+        other["agencies"][0]["address_points"] = {"source": "massgis"}
+        self.assertEqual(motis_build.osm_cache_key(other), key)
+        other["agencies"][0]["bbox"] = [-73.0, 41.8675, -72.139, 42.5247]
+        self.assertNotEqual(motis_build.osm_cache_key(other), key)
+
+    def test_workflow_keeps_osm_downloads_on_https(self) -> None:
+        workflow = (Path(__file__).resolve().parent.parent / ".github" / "workflows" / "motis-data.yml").read_text()
+        self.assertNotIn("hashFiles('config/routing.json')", workflow[:workflow.index("name: Merge OSM Clips")])
+        self.assertEqual(workflow.count("osm-clips-${{ env.OSM_CONFIG }}-"), 3)  # restore, fallback, save
+        self.assertNotIn("--location", workflow)  # redirects are resolved hop by hop, upgraded to https
+        self.assertIn('url="https://${location#*://}"', workflow)
+
     def test_next_weekday_morning_skips_weekend(self) -> None:
         friday_evening_utc = datetime(2026, 11, 13, 23, 0, tzinfo=timezone.utc)
         when = motis_build.next_weekday_morning("America/New_York", friday_evening_utc)
