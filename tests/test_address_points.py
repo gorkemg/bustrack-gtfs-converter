@@ -128,6 +128,17 @@ class AddressPointsTests(unittest.TestCase):
             ap.main(["attribution", "--agency", "x", "--config", str(config)])
         self.assertEqual(stdout.getvalue(), "")
 
+    def test_cli_fetches_the_places_area_when_wider(self) -> None:
+        config = self.work / "routing.json"
+        config.write_text(json.dumps({"agencies": [{"id": "x", "bbox": BOX, "places_bbox": [-73, 42, -72, 43],
+                                                    "address_points": {"source": "massgis", "service": "https://x.test/0"}}]}),
+                          encoding="utf-8")
+        seen = []
+        with patch.object(ap, "fetch", lambda c, box, out: seen.append(box) or {"points": 0}), \
+                redirect_stdout(io.StringIO()):
+            ap.main(["fetch", "--agency", "x", "--config", str(config), "--out", str(self.work / "x.geojsonseq")])
+        self.assertEqual(seen, [[-73, 42, -72, 43]])
+
     def test_routing_config_names_a_known_source_for_each_agency(self) -> None:
         agencies = json.loads((ROOT / "config" / "routing.json").read_text(encoding="utf-8"))["agencies"]
         sources = {a["id"]: a["address_points"]["source"] for a in agencies if "address_points" in a}

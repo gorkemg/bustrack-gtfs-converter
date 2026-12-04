@@ -51,12 +51,15 @@ geocoding. Cities come from `addr:city`, else the municipal boundary
 from __future__ import annotations
 
 import argparse
+import csv
+import io
 import json
 import math
 import re
 import shutil
 import sqlite3
 import sys
+import zipfile
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -68,6 +71,7 @@ except ImportError:  # run as `python scripts/places_pack.py`
     from streets_pack import ATTRIBUTION, COPYRIGHT, LICENSE, sha256_of
 
 SCHEMA_VERSION = 1
+OUTSIDE_CORE_WEIGHT = 0.5  # weight factor for entries beyond the routing area (see build)
 POINT_DUPLICATE_DEGREES = 0.0015  # ~170 m: an address point this close to OSM's same number and street is that house
 FORMAT = "places-v1"
 KIND_STREET, KIND_POI, KIND_PLACE = 1, 2, 3
@@ -314,10 +318,13 @@ class Containers:
 
 
 def build(features: Path, boundaries_path: Path | None, out: Path, agency: str, osm_timestamp: str,
-          now: datetime, address_points: Path | None = None, address_source: str | None = None) -> dict:
+          now: datetime, address_points: Path | None = None, address_source: str | None = None,
+          core_bbox: list[float] | None = None) -> dict:
     """`address_points` (scripts/address_points.py) add the house numbers OSM lacks: they come after
     OSM's own, so a number OSM has on a street keeps OSM's position, and take their city from the
-    boundaries like every untagged address."""
+    boundaries like every untagged address. Entries outside `core_bbox` (the routing area, where
+    `places_bbox` reaches further to intercity stops) weigh less, so "umass campus center" stays in
+    Amherst and does not turn into Worcester's UMass Memorial campuses."""
     bounds = Boundaries()
     if boundaries_path:
         for tags, geometry in read_features(boundaries_path):
@@ -414,6 +421,8 @@ def build(features: Path, boundaries_path: Path | None, out: Path, agency: str, 
     def insert(kind: int, name: str, detail: str | None, city: str | None, lat: float, lon: float,
                weight: float, extra: list[str] = (), aliases: list[str] = ()) -> int:
         nonlocal aliases_written
+        if core_bbox and not (core_bbox[0] <= lon <= core_bbox[2] and core_bbox[1] <= lat <= core_bbox[3]):
+            weight *= OUTSIDE_CORE_WEIGHT
         area = area_words(city, extra)
         row = (kind, name, detail, micro(lat), micro(lon), weight)
         sql = "INSERT INTO entry(kind, name, detail, lat, lon, weight, search, area) VALUES (?, ?, ?, ?, ?, ?, ?, ?)"
@@ -530,6 +539,16 @@ def build(features: Path, boundaries_path: Path | None, out: Path, agency: str, 
             "city_sources": city_sources}
 
 
+def stops_outside(gtfs: Path, box: list[float]) -> list[tuple[str, float, float]]:
+    """Stops of the feed outside `box` (west, south, east, north): (name, lat, lon)."""
+    west, south, east, north = box
+    with zipfile.ZipFile(gtfs) as archive, archive.open("stops.txt") as raw:
+        rows = csv.DictReader(io.TextIOWrapper(raw, encoding="utf-8-sig"))
+        located = [(r.get("stop_name", ""), float(r["stop_lat"]), float(r["stop_lon"])) for r in rows
+                   if r.get("stop_lat") and r.get("stop_lon")]
+    return [s for s in located if not (west <= s[2] <= east and south <= s[1] <= north)]
+
+
 def pack_pattern(agency: str) -> re.Pattern[str]:
     """Names this script owns inside a release; nothing else is ever pruned."""
     return re.compile(rf"^{re.escape(agency)}-places-\d{{8}}-[0-9a-f]{{8}}\.tar\.xz$")
@@ -596,6 +615,8 @@ def main(argv: list[str] | None = None) -> int:
     build_cmd.add_argument("--osm-timestamp", default="")
     build_cmd.add_argument("--addresses", type=Path, help="address points (scripts/address_points.py fetch)")
     build_cmd.add_argument("--address-source", choices=sorted(ADDRESS_SOURCES), help="where --addresses come from")
+    build_cmd.add_argument("--core-bbox", type=lambda v: [float(x) for x in v.split(",")],
+                           help="west,south,east,north of the routing area; entries outside weigh less")
     build_cmd.add_argument("--out", type=Path, required=True)
 
     copyright_cmd = sub.add_parser("copyright", help="write COPYRIGHT.txt; print the pack's address source")
@@ -611,6 +632,11 @@ def main(argv: list[str] | None = None) -> int:
     describe_cmd.add_argument("--address-source", default="", help="the pack's address source, if any")
     describe_cmd.add_argument("--out-dir", type=Path, required=True)
 
+    coverage = sub.add_parser("coverage", help="warn about stops outside the agency's places area")
+    coverage.add_argument("--agency", required=True)
+    coverage.add_argument("--config", type=Path, default=Path("config/routing.json"))
+    coverage.add_argument("--gtfs", type=Path, required=True)
+
     prune = sub.add_parser("prune", help="print packs places.json no longer lists")
     prune.add_argument("--manifest", type=Path, required=True)
     prune.add_argument("--assets", type=Path, required=True, help="one asset name per line")
@@ -618,12 +644,19 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     if args.command == "build":
         stats = build(args.features, args.boundaries, args.out, args.agency, args.osm_timestamp,
-                      datetime.now(timezone.utc), args.addresses, args.address_source)
+                      datetime.now(timezone.utc), args.addresses, args.address_source, args.core_bbox)
         print(json.dumps(stats))
     elif args.command == "copyright":
         source = pack_address_source(args.pack) if args.pack else None
         args.out.write_text(copyright_text(source), encoding="utf-8")
         print(source or "")
+    elif args.command == "coverage":
+        agency = {a["id"]: a for a in json.loads(args.config.read_text(encoding="utf-8"))["agencies"]}[args.agency]
+        missing = stops_outside(args.gtfs, agency.get("places_bbox") or agency["bbox"])
+        for name, lat, lon in missing:  # a GitHub annotation: the address search misses this stop's area
+            print(f"::warning::{args.agency}: stop {name!r} ({lat:.5f}, {lon:.5f}) is outside places_bbox")
+        if not missing:
+            print(f"{args.agency}: every stop is inside the places area")
     elif args.command == "describe":
         manifest, name = describe(args.agency, args.pack, args.base_url, args.unpacked_size, args.osm_timestamp,
                                   datetime.now(timezone.utc), args.address_source or None)

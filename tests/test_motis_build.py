@@ -35,6 +35,22 @@ class MotisBuildTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             motis_build.validate_routing_config(broken)
 
+    def test_places_bbox_must_contain_bbox(self) -> None:
+        broken = copy.deepcopy(self.config)
+        broken["agencies"][0]["places_bbox"] = [-72.9, 41.9, -72.2, 42.5]  # inside bbox
+        with self.assertRaises(ValueError):
+            motis_build.validate_routing_config(broken)
+
+    def test_places_clip_only_where_places_bbox_is_wider(self) -> None:
+        commands = motis_build.osm_clip_commands(self.config)
+        outputs = [c[-1] for c in commands]
+        self.assertEqual(outputs, ["osm/pvta-clip.osm.pbf", "osm/pvta-places.osm.pbf", "osm/uta-clip.osm.pbf"])
+        self.assertIn("-73.3997,41.8675,-71.6493,42.6538", commands[1])
+        self.assertEqual(commands[1][-3], "osm/pvta-source.osm.pbf")
+        wider = copy.deepcopy(self.config)
+        wider["agencies"][0]["places_bbox"] = [-74.0, 41.0, -71.0, 43.0]
+        self.assertNotEqual(motis_build.osm_cache_key(wider), motis_build.osm_cache_key(self.config))
+
     def test_render_config_tags_datasets_by_agency(self) -> None:
         rendered = motis_build.render_motis_config(self.config)
         self.assertIn('osm: "merged.osm.pbf"', rendered)

@@ -100,6 +100,16 @@ class PlacesPackTests(unittest.TestCase):
         self.assertEqual(match('"smiths"'), ["Smith's Market"])
         self.assertEqual(match('"univ"* AND "testtown"'), ["Test University"])  # city words live in `area`
 
+    def test_entries_beyond_the_core_area_weigh_less(self) -> None:
+        core = self.work / "core.sqlite"
+        pp.build(self.work / "features.geojsonseq", self.work / "boundaries.geojsonseq", core, "pvta", "", NOW,
+                 core_bbox=[-72.53, 42.37, -72.51, 42.39])  # Testtown only
+        with sqlite3.connect(core) as db:
+            weights = dict(db.execute("SELECT name, weight FROM entry WHERE kind != 1"))
+        self.assertEqual(weights["Test University"], 1.0)
+        self.assertEqual(weights["Outerville"], dict(self.db.execute(
+            "SELECT name, weight FROM entry WHERE name = 'Outerville'"))["Outerville"] * pp.OUTSIDE_CORE_WEIGHT)
+
     def test_meta_and_abbreviations_ship_with_the_pack(self) -> None:
         meta = dict(self.db.execute("SELECT key, value FROM meta"))
         self.assertEqual((meta["schema"], meta["format"], meta["agency"]), ("1", "places-v1", "pvta"))
@@ -121,6 +131,24 @@ class PlacesPackTests(unittest.TestCase):
         names = [name, "pvta-places-20261127-12345678.tar.xz", "pvta-streets-20261127-12345678.tar.xz", "places.json"]
         self.assertEqual(pp.stale("pvta", names, name), ["pvta-places-20261127-12345678.tar.xz"])
 
+    def test_coverage_names_stops_outside_the_places_area(self) -> None:
+        import zipfile
+        gtfs = self.work / "feed.gtfs.zip"
+        with zipfile.ZipFile(gtfs, "w") as archive:
+            archive.writestr("stops.txt", "\ufeffstop_id,stop_name,stop_lat,stop_lon\n1,Inside,42.38,-72.52\n"
+                                          "2,Greenfield,42.596,-72.5917\n3,Station,,\n")
+        self.assertEqual(pp.stops_outside(gtfs, [-72.6, 42.3, -72.4, 42.5]), [("Greenfield", 42.596, -72.5917)])
+        config = self.work / "routing.json"
+        config.write_text(json.dumps({"agencies": [{"id": "x", "bbox": [-72.6, 42.3, -72.4, 42.5]}]}), encoding="utf-8")
+        with redirect_stdout(io.StringIO()) as stdout:
+            pp.main(["coverage", "--agency", "x", "--config", str(config), "--gtfs", str(gtfs)])
+        self.assertEqual(stdout.getvalue(), "::warning::x: stop 'Greenfield' (42.59600, -72.59170) is outside places_bbox\n")
+        config.write_text(json.dumps({"agencies": [{"id": "x", "bbox": [-72.6, 42.3, -72.4, 42.5],
+                                                    "places_bbox": [-72.7, 42.3, -72.4, 42.7]}]}), encoding="utf-8")
+        with redirect_stdout(io.StringIO()) as stdout:
+            pp.main(["coverage", "--agency", "x", "--config", str(config), "--gtfs", str(gtfs)])
+        self.assertEqual(stdout.getvalue(), "x: every stop is inside the places area\n")
+
     def test_cli_describe_round_trip(self) -> None:
         pack = self.work / "uta.tar.xz"
         pack.write_bytes(b"pack")
@@ -138,7 +166,11 @@ class PlacesPackTests(unittest.TestCase):
         self.assertLess(workflow.index("name: Build Places Packs"), workflow.index("name: Publish Places Packs"))
         self.assertIn('scripts/publish_places.sh "${agency}${suffix}" "$agency"', workflow)
         places_step = workflow[workflow.index("name: Build Places Packs"):workflow.index("name: Publish Places Packs")]
-        self.assertIn('osmium tags-filter --overwrite "osm/${agency}-clip.osm.pbf" \\\n', places_step)
+        self.assertIn('area="osm/${agency}-places.osm.pbf"', places_step)
+        self.assertIn('area="osm/${agency}-clip.osm.pbf"', places_step)
+        self.assertIn('"${points[@]}" "${core[@]}"', places_step)
+        self.assertIn('osmium tags-filter --overwrite "$area" \\\n', places_step)
+        self.assertIn('places_pack.py coverage --agency "$agency" --gtfs "build/${agency}.gtfs.zip"', places_step)
         self.assertNotIn("streets.osm.pbf", places_step)  # the whole agency clip, not the stop buffer
 
     def test_workflow_feeds_address_points_into_the_pack_and_its_attribution(self) -> None:
