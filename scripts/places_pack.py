@@ -632,7 +632,7 @@ def main(argv: list[str] | None = None) -> int:
     describe_cmd.add_argument("--address-source", default="", help="the pack's address source, if any")
     describe_cmd.add_argument("--out-dir", type=Path, required=True)
 
-    coverage = sub.add_parser("coverage", help="warn about stops outside the agency's places area")
+    coverage = sub.add_parser("coverage", help="warn about stops outside the agency's places or routing area")
     coverage.add_argument("--agency", required=True)
     coverage.add_argument("--config", type=Path, default=Path("config/routing.json"))
     coverage.add_argument("--gtfs", type=Path, required=True)
@@ -652,11 +652,12 @@ def main(argv: list[str] | None = None) -> int:
         print(source or "")
     elif args.command == "coverage":
         agency = {a["id"]: a for a in json.loads(args.config.read_text(encoding="utf-8"))["agencies"]}[args.agency]
-        missing = stops_outside(args.gtfs, agency.get("places_bbox") or agency["bbox"])
-        for name, lat, lon in missing:  # a GitHub annotation: the address search misses this stop's area
-            print(f"::warning::{args.agency}: stop {name!r} ({lat:.5f}, {lon:.5f}) is outside places_bbox")
-        if not missing:
-            print(f"{args.agency}: every stop is inside the places area")
+        for key, area in (("places_bbox", "places"), ("bbox", "routing")):
+            missing = stops_outside(args.gtfs, agency.get(key) or agency["bbox"])
+            for name, lat, lon in missing:  # a GitHub annotation: search or street routing misses this stop's area
+                print(f"::warning::{args.agency}: stop {name!r} ({lat:.5f}, {lon:.5f}) is outside {key}")
+            if not missing:
+                print(f"{args.agency}: every stop is inside the {area} area")
     elif args.command == "describe":
         manifest, name = describe(args.agency, args.pack, args.base_url, args.unpacked_size, args.osm_timestamp,
                                   datetime.now(timezone.utc), args.address_source or None)

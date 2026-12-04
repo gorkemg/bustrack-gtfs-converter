@@ -148,12 +148,17 @@ class PlacesPackTests(unittest.TestCase):
         config.write_text(json.dumps({"agencies": [{"id": "x", "bbox": [-72.6, 42.3, -72.4, 42.5]}]}), encoding="utf-8")
         with redirect_stdout(io.StringIO()) as stdout:
             pp.main(["coverage", "--agency", "x", "--config", str(config), "--gtfs", str(gtfs)])
-        self.assertEqual(stdout.getvalue(), "::warning::x: stop 'Greenfield' (42.59600, -72.59170) is outside places_bbox\n")
+        warning = "::warning::x: stop 'Greenfield' (42.59600, -72.59170) is outside "
+        self.assertEqual(stdout.getvalue(), f"{warning}places_bbox\n{warning}bbox\n")
         config.write_text(json.dumps({"agencies": [{"id": "x", "bbox": [-72.6, 42.3, -72.4, 42.5],
                                                     "places_bbox": [-72.7, 42.3, -72.4, 42.7]}]}), encoding="utf-8")
         with redirect_stdout(io.StringIO()) as stdout:
             pp.main(["coverage", "--agency", "x", "--config", str(config), "--gtfs", str(gtfs)])
-        self.assertEqual(stdout.getvalue(), "x: every stop is inside the places area\n")
+        self.assertEqual(stdout.getvalue(), f"x: every stop is inside the places area\n{warning}bbox\n")
+        config.write_text(json.dumps({"agencies": [{"id": "x", "bbox": [-72.7, 42.3, -72.4, 42.7]}]}), encoding="utf-8")
+        with redirect_stdout(io.StringIO()) as stdout:
+            pp.main(["coverage", "--agency", "x", "--config", str(config), "--gtfs", str(gtfs)])
+        self.assertEqual(stdout.getvalue(), "x: every stop is inside the places area\nx: every stop is inside the routing area\n")
 
     def test_cli_describe_round_trip(self) -> None:
         pack = self.work / "uta.tar.xz"
