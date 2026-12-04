@@ -325,3 +325,49 @@ class PlacesAddressPointsTests(unittest.TestCase):
         pack.write_bytes(b"p")
         manifest, _ = pp.describe("pvta", pack, "https://x.test/p", 1, "", NOW)
         self.assertEqual((manifest["license"], manifest["attribution"]), (pp.LICENSE, pp.ATTRIBUTION))
+
+
+class PlacesGridDirectionTests(unittest.TestCase):
+    """Utah's points put a grid direction before names OSM writes without one."""
+
+    def setUp(self) -> None:
+        self.work = Path(tempfile.mkdtemp())
+        features = [
+            feature({"highway": "residential", "name": "Zaffre Hills Lane"}, line((42.380, -72.525), (42.380, -72.515))),
+            feature({"highway": "residential", "name": "East 600 South"}, line((42.385, -72.525), (42.385, -72.515))),
+            feature({"addr:housenumber": "10", "addr:street": "Zaffre Hills Lane"}, point(42.3801, -72.5201)),
+        ]
+        (self.work / "features.geojsonseq").write_text("".join(features), encoding="utf-8")
+        (self.work / "boundaries.geojsonseq").write_text(feature(
+            {"boundary": "administrative", "admin_level": "8", "name": "Testtown"},
+            {"type": "Polygon", "coordinates": [TOWN]}), encoding="utf-8")
+        points = [
+            feature({"addr:housenumber": "10", "addr:street": "West Zaffre Hills Lane"}, point(42.38011, -72.52011)),
+            feature({"addr:housenumber": "14", "addr:street": "West Zaffre Hills Lane"}, point(42.3802, -72.5195)),
+            feature({"addr:housenumber": "20", "addr:street": "West 600 South"}, point(42.3851, -72.5240)),
+        ]
+        (self.work / "points.geojsonseq").write_text("".join(points), encoding="utf-8")
+        self.db_path = self.work / "places.sqlite"
+        self.stats = pp.build(self.work / "features.geojsonseq", self.work / "boundaries.geojsonseq", self.db_path,
+                              "uta", "", NOW, self.work / "points.geojsonseq", "ugrc")
+        self.db = sqlite3.connect(self.db_path)
+
+    def tearDown(self) -> None:
+        self.db.close()
+
+    def test_split_direction(self) -> None:
+        self.assertEqual(pp.split_direction("west zaffre hills lane"), ("west", "zaffre hills lane"))
+        self.assertEqual(pp.split_direction("north street"), ("", "north street"))
+        self.assertEqual(pp.split_direction("main street"), ("", "main street"))
+
+    def test_a_directed_point_joins_the_undirected_osm_street(self) -> None:
+        rows = self.db.execute("SELECT e.name, h.number FROM housenumber h JOIN entry e ON e.id = h.street "
+                               "ORDER BY e.name, h.number").fetchall()
+        self.assertEqual(rows, [("West 600 South", "20"), ("Zaffre Hills Lane", "10"), ("Zaffre Hills Lane", "14")])
+        area = self.db.execute("SELECT area FROM entry WHERE name = 'Zaffre Hills Lane'").fetchone()[0]
+        self.assertTrue(area.endswith("west"))  # "14 w zaffre hills ln" matches every word
+        self.assertEqual(self.stats["address_points"]["osm_nearby"], 1)  # 10 W Zaffre Hills is OSM's 10
+
+    def test_another_direction_is_another_street(self) -> None:
+        east = self.db.execute("SELECT area FROM entry WHERE name = 'East 600 South'").fetchone()[0]
+        self.assertNotIn("west", east)

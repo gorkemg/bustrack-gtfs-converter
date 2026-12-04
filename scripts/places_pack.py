@@ -142,6 +142,20 @@ def cell(lat: int, lon: int) -> int:
     return (lat // 1000) * 1_000_000 + (lon // 1000)
 
 
+STREET_TYPE_WORDS = {"street", "avenue", "road", "drive", "boulevard", "lane", "court", "place", "parkway", "highway",
+                     "circle", "terrace", "square", "trail", "cove", "alley", "way", "loop", "row", "run", "plaza"}
+DIRECTIONS = ("north", "south", "east", "west", "northeast", "northwest", "southeast", "southwest")
+
+
+def split_direction(search: str) -> tuple[str, str]:
+    """('west', 'zaffre hills lane') for 'west zaffre hills lane'; ('', name) without a leading direction.
+    A lone direction ("North Street" is 'north street') stays the name."""
+    first, _, rest = search.partition(" ")
+    if first in DIRECTIONS and rest and rest not in STREET_TYPE_WORDS:
+        return first, rest
+    return "", search
+
+
 def housenumbers(value: str) -> list[str]:
     """'23;25' -> ['23', '25']; '12 A' -> ['12a']; '1-3' -> ['1-3', '1']."""
     out: list[str] = []
@@ -442,28 +456,40 @@ def build(features: Path, boundaries_path: Path | None, out: Path, agency: str, 
         street_ids[key] = insert(KIND_STREET, name, city, city, lat, lon, 0.3, sorted(postcodes.get(key, ())),
                                  street_aliases[(name, city)])
 
-    # OSM's addr:city is often the postal village ("Florence"), the boundaries name the town
-    # ("Northampton"): a point whose number OSM has on a street of that name nearby is the same house.
-    osm_numbers: dict[tuple[str, str], list[tuple[float, float]]] = {}
+    # A point is OSM's house when OSM has its number on a street of that name nearby, whatever city
+    # each names: OSM's addr:city is often the postal village ("Florence"), the boundaries name the
+    # town ("Northampton"). Utah's points put the grid direction before every name ("W Zaffre Hills
+    # Ln") where OSM mostly has none, so a direction only one side has does not tell houses apart.
+    osm_numbers: dict[tuple[str, str], list[tuple[float, float, bool]]] = {}
     for number, street, _, _, lat, lon in located[:osm_addresses]:
+        direction, core = split_direction(canonical(street))
         for value in housenumbers(number):
-            osm_numbers.setdefault((canonical(street), value.lower()), []).append((lat, lon))
+            osm_numbers.setdefault((core, value.lower()), []).append((lat, lon, direction))
+    undirected = {(split_direction(search)[1], city_key): street_id
+                  for (search, city_key), street_id in street_ids.items() if not split_direction(search)[0]}
 
     def known_nearby(street: str, value: str, lat: float, lon: float) -> bool:
+        direction, core = split_direction(canonical(street))
         scale = math.cos(math.radians(lat))
         return any((olat - lat) ** 2 + ((olon - lon) * scale) ** 2 < POINT_DUPLICATE_DEGREES ** 2
-                   for olat, olon in osm_numbers.get((canonical(street), value.lower()), ()))
+                   and (odirection == direction or not odirection or not direction)
+                   for olat, olon, odirection in osm_numbers.get((core, value.lower()), ()))
 
     numbers, point_numbers, point_streets, point_duplicates = 0, 0, 0, 0
+    directions: dict[int, set[str]] = {}  # street entry -> grid directions its points add to `area`
     for index, (number, street, city, _, lat, lon) in enumerate(located):
         from_points = index >= osm_addresses
+        key = (canonical(street), canonical(city))
+        street_id = street_ids.get(key)
         if from_points:
             values = [v for v in housenumbers(number) if not known_nearby(street, v, lat, lon)]
             point_duplicates += len(housenumbers(number)) - len(values)
             if not values:
                 continue
-        key = (canonical(street), canonical(city))
-        street_id = street_ids.get(key)
+            direction, core = split_direction(key[0])
+            if street_id is None and direction and (core, key[1]) in undirected:
+                street_id = undirected[(core, key[1])]  # "W Zaffre Hills Ln" is OSM's "Zaffre Hills Lane"
+                directions.setdefault(street_id, set()).add(direction)
         if street_id is None:  # addressed but the street is outside the clip or unnamed there
             street_id = street_ids[key] = insert(KIND_STREET, street, city, city, lat, lon, 0.3,
                                                  sorted(postcodes.get(key, ())))
@@ -473,6 +499,10 @@ def build(features: Path, boundaries_path: Path | None, out: Path, agency: str, 
                                (street_id, value, micro(lat), micro(lon), cell(micro(lat), micro(lon)))).rowcount
             numbers += added
             point_numbers += added if from_points else 0
+    for street_id, words in directions.items():  # "1450 w zaffre hills ln" then matches every word
+        db.execute("""UPDATE entry SET area = trim(coalesce(area, '') || ' ' || ?)
+                      WHERE kind = ? AND (name, detail) IS (SELECT name, detail FROM entry WHERE id = ?)""",
+                   (" ".join(sorted(words)), KIND_STREET, street_id))
 
     for name, label, tagged_city, lat, lon, weight, extra, aliases in pois:
         city = city_of(lat, lon, tagged_city)
