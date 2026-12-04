@@ -379,7 +379,7 @@ jobs:
 
       - name: Fetch Address Points
         if: env.SKIP_BUILD != 'true' && steps.address_cache.outputs.cache-hit != 'true'
-        timeout-minutes: 15
+        timeout-minutes: 25
         run: |
           mkdir -p address-points
           fresh=true
