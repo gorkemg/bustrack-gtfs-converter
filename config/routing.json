@@ -9,6 +9,7 @@
       "timezone": "America/New_York",
       "osm_url": "https://download.geofabrik.de/north-america/us/massachusetts-latest.osm.pbf",
       "bbox": [-72.9822, 41.8675, -72.1390, 42.5247],
+      "places_bbox": [-73.3997, 41.8675, -71.6493, 42.6538],
       "realtime": [],
       "smoke_trip": {"from": [42.3570, -72.5480], "to": [42.3909, -72.5253]},
       "address_points": {

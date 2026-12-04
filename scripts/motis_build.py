@@ -47,6 +47,10 @@ def validate_routing_config(config: dict) -> None:
         bbox = agency.get("bbox")
         if not (isinstance(bbox, list) and len(bbox) == 4 and bbox[0] < bbox[2] and bbox[1] < bbox[3]):
             raise ValueError(f"{agency_id}: bbox must be [min_lon, min_lat, max_lon, max_lat]")
+        places = agency.get("places_bbox")
+        if places is not None and not (isinstance(places, list) and len(places) == 4 and places[0] <= bbox[0]
+                                       and places[1] <= bbox[1] and places[2] >= bbox[2] and places[3] >= bbox[3]):
+            raise ValueError(f"{agency_id}: places_bbox must be [min_lon, min_lat, max_lon, max_lat] around bbox")
         if not str(agency.get("osm_url", "")).startswith("https://"):
             raise ValueError(f"{agency_id}: osm_url must be https")
         for url in agency.get("realtime", []):
@@ -91,14 +95,19 @@ def render_motis_config(config: dict, osm_file: str = "merged.osm.pbf") -> str:
 
 
 def osm_clip_commands(config: dict) -> list[list[str]]:
+    """The routing clip (`bbox`) of each agency and, where `places_bbox` is wider, the clip the places
+    pack is built from: every stop of the agency with a margin, intercity routes included."""
     commands = []
     for agency in config["agencies"]:
-        min_lon, min_lat, max_lon, max_lat = agency["bbox"]
-        commands.append([
-            "osmium", "extract", "--overwrite", "--strategy", "complete_ways",
-            "-b", f"{min_lon},{min_lat},{max_lon},{max_lat}",
-            f"osm/{agency['id']}-source.osm.pbf", "-o", f"osm/{agency['id']}-clip.osm.pbf",
-        ])
+        boxes = [("clip", agency["bbox"])]
+        if agency.get("places_bbox") and agency["places_bbox"] != agency["bbox"]:
+            boxes.append(("places", agency["places_bbox"]))
+        for name, (min_lon, min_lat, max_lon, max_lat) in boxes:
+            commands.append([
+                "osmium", "extract", "--overwrite", "--strategy", "complete_ways",
+                "-b", f"{min_lon},{min_lat},{max_lon},{max_lat}",
+                f"osm/{agency['id']}-source.osm.pbf", "-o", f"osm/{agency['id']}-{name}.osm.pbf",
+            ])
     return commands
 
 
@@ -203,8 +212,8 @@ def cmd_config(args: argparse.Namespace) -> int:
 
 
 def osm_cache_key(config: dict) -> str:
-    """Changes exactly when the clips would: an agency's id, OSM source or box."""
-    clips = [[a["id"], a["osm_url"], a["bbox"]] for a in config["agencies"]]
+    """Changes exactly when the clips would: an agency's id, OSM source or boxes."""
+    clips = [[a["id"], a["osm_url"], a["bbox"], a.get("places_bbox")] for a in config["agencies"]]
     return hashlib.sha256(json.dumps(clips, separators=(",", ":")).encode()).hexdigest()[:16]
 
 

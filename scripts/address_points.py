@@ -224,7 +224,7 @@ def main(argv: list[str] | None = None) -> int:
         args.out.write_text("", encoding="utf-8")
         print(json.dumps({"source": None, "points": 0}))
         return 0
-    print(json.dumps(fetch(config, agency["bbox"], args.out)))
+    print(json.dumps(fetch(config, agency.get("places_bbox") or agency["bbox"], args.out)))
     return 0
 
 

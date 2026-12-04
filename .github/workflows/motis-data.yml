@@ -150,7 +150,9 @@ jobs:
         id: osm_cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: osm/*-clip.osm.pbf
+          path: |
+            osm/*-clip.osm.pbf
+            osm/*-places.osm.pbf
           key: osm-clips-${{ env.OSM_CONFIG }}-${{ env.OSM_WEEK }}
           restore-keys: |
             osm-clips-${{ env.OSM_CONFIG }}-
@@ -211,7 +213,9 @@ jobs:
         if: env.SKIP_BUILD != 'true' && env.OSM_FRESH == 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: osm/*-clip.osm.pbf
+          path: |
+            osm/*-clip.osm.pbf
+            osm/*-places.osm.pbf
           key: osm-clips-${{ env.OSM_CONFIG }}-${{ env.OSM_WEEK }}
 
       - name: Merge OSM Clips
@@ -410,20 +414,29 @@ jobs:
           for agency in $(python -c 'import json; print(" ".join(a["id"] for a in json.load(open("config/routing.json"))["agencies"]))'); do
             dir="places/${agency}"
             mkdir -p "$dir/pack"
-            osmium tags-filter --overwrite "osm/${agency}-clip.osm.pbf" \
+            # places_bbox (every stop with a margin, intercity routes included) where it is wider than bbox.
+            area="osm/${agency}-places.osm.pbf"
+            core=()
+            if [ -f "$area" ]; then
+              core=(--core-bbox "$(python -c 'import json,sys; a={x["id"]: x for x in json.load(open("config/routing.json"))["agencies"]}[sys.argv[1]]; print(",".join(str(v) for v in a["bbox"]))' "$agency")")
+            else
+              area="osm/${agency}-clip.osm.pbf"
+            fi
+            python scripts/places_pack.py coverage --agency "$agency" --gtfs "build/${agency}.gtfs.zip"
+            osmium tags-filter --overwrite "$area" \
               nwr/addr:housenumber nwr/place w/highway nwr/name -o "$dir/features.osm.pbf"
             osmium export --overwrite -f geojsonseq "$dir/features.osm.pbf" -o "$dir/features.geojsonseq"
-            osmium tags-filter --overwrite "osm/${agency}-clip.osm.pbf" r/boundary=administrative -o "$dir/boundaries.osm.pbf"
+            osmium tags-filter --overwrite "$area" r/boundary=administrative -o "$dir/boundaries.osm.pbf"
             osmium export --overwrite -f geojsonseq --geometry-types polygon "$dir/boundaries.osm.pbf" \
               -o "$dir/boundaries.geojsonseq"
-            osm_ts=$(osmium fileinfo -e -g data.timestamp.last "osm/${agency}-clip.osm.pbf" || true)
+            osm_ts=$(osmium fileinfo -e -g data.timestamp.last "$area" || true)
             points=()
             source=$(python -c 'import json,sys; a={x["id"]: x for x in json.load(open("config/routing.json"))["agencies"]}[sys.argv[1]]; print((a.get("address_points") or {}).get("source", ""))' "$agency")
             if [ -n "$source" ] && [ -s "address-points/${agency}.geojsonseq" ]; then
               points=(--addresses "address-points/${agency}.geojsonseq" --address-source "$source")
             fi
             python scripts/places_pack.py build --agency "$agency" --features "$dir/features.geojsonseq" \
-              --boundaries "$dir/boundaries.geojsonseq" --osm-timestamp "$osm_ts" "${points[@]}" \
+              --boundaries "$dir/boundaries.geojsonseq" --osm-timestamp "$osm_ts" "${points[@]}" "${core[@]}" \
               --out "$dir/pack/places.sqlite" | tee -a "$GITHUB_STEP_SUMMARY"
             used=$(python scripts/places_pack.py copyright --pack "$dir/pack/places.sqlite" --out "$dir/pack/COPYRIGHT.txt")
             unpacked=$(du -sb "$dir/pack" | cut -f1)
