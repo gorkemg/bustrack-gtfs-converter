@@ -2,8 +2,9 @@
 
 Apps search places with MapKit while online and with this pack when the network
 is missing or MapKit throttles. The pack is a SQLite database (FTS5) built from
-the same OSM clip as the street pack (1.5 km around the agency's stops), plus
-the ODbL notice:
+the agency's whole OSM clip (its bounding box, wider than the street pack's
+1.5 km around stops, so destinations like a theme park out of walking range
+are found too), plus the ODbL notice:
 
     {agency}-places-{yyyymmdd}-{sha8}.tar.xz
       COPYRIGHT.txt
@@ -26,10 +27,19 @@ Schema (`format` places-v1; apps read only formats they know):
 
 kind: 1 street, 2 point of interest, 3 place (city, town, neighbourhood).
 lat/lon: microdegrees. `name` and `detail` are for display (detail is the
-city, or "address, city" for a point of interest). `search` and `area` are the
-canonical forms of name and city: lower case, apostrophes dropped, every token
-replaced by its long form from `abbreviation` (St -> street, N -> north), so
-the app canonicalizes a query with the same table and both sides agree.
+city, or "address, city" for a point of interest). `search` is the canonical
+form of the name: lower case, apostrophes dropped, every token replaced by its
+long form from `abbreviation` (St -> street, N -> north), so the app
+canonicalizes a query with the same table and both sides agree. `area` holds,
+in the same form, the words that may accompany the name without being part of
+it: the city, the named campus, hospital, mall or airport around a point of
+interest, its category ("hospital", "airport", "grocery") and postcodes. Apps
+match query words against both columns but measure how much of the name a
+query covers with `search` alone. Other names (`alt_name`, `short_name`,
+`official_name`, `loc_name`, an airport's IATA code, a road's route number)
+get rows of their own with the same `name`, `detail` and position, so "UMass"
+covers "University of Massachusetts Amherst" fully; apps show such a row by
+its `name` and drop it as a duplicate of the main row.
 `weight` (0..1) ranks prominent places (universities, hospitals, stations)
 above shops. House numbers belong to a street entry and are keyed by number
 first, so "12 main" reads only the streets that have a 12; `cell` is
@@ -77,13 +87,36 @@ SKIP = {("highway", "bus_stop"), ("public_transport", "platform"), ("public_tran
         ("amenity", "parking_space"), ("amenity", "bench"), ("amenity", "waste_basket")}
 PROMINENT = {("amenity", "university"): 1.0, ("amenity", "college"): 0.9, ("amenity", "hospital"): 0.9,
              ("aeroway", "aerodrome"): 1.0, ("railway", "station"): 0.8, ("shop", "mall"): 0.8,
-             ("tourism", "attraction"): 0.7, ("tourism", "museum"): 0.7, ("leisure", "park"): 0.6,
+             ("tourism", "attraction"): 0.7, ("tourism", "theme_park"): 0.8, ("tourism", "museum"): 0.7, ("leisure", "park"): 0.6,
              ("leisure", "stadium"): 0.7, ("amenity", "library"): 0.6, ("amenity", "townhall"): 0.6,
              ("building", "university"): 0.5, ("amenity", "school"): 0.5, ("tourism", "zoo"): 0.8,
              ("leisure", "sports_centre"): 0.5, ("shop", "supermarket"): 0.4}
 PLACES = {"city": 1.0, "town": 0.9, "village": 0.7, "suburb": 0.6, "quarter": 0.5, "neighbourhood": 0.5,
           "hamlet": 0.4, "locality": 0.2}
 TOWN_PLACES = {"city", "town", "village", "hamlet"}
+ALIAS_KEYS = ("alt_name", "short_name", "official_name", "loc_name", "name:en", "iata")
+# Named areas whose name belongs to everything inside ("Campus Center" lies in "UMass Amherst").
+CONTAINERS = {("amenity", "university"), ("amenity", "college"), ("amenity", "hospital"), ("shop", "mall"),
+              ("aeroway", "aerodrome"), ("tourism", "theme_park"), ("tourism", "zoo"), ("landuse", "retail")}
+# Category words searchers add to a name ("fashion place mall", "baystate hospital", "slc airport").
+CATEGORIES = {
+    ("amenity", "university"): "university", ("amenity", "college"): "college", ("amenity", "school"): "school",
+    ("amenity", "hospital"): "hospital", ("amenity", "clinic"): "clinic", ("amenity", "pharmacy"): "pharmacy",
+    ("amenity", "library"): "library", ("amenity", "townhall"): "town hall", ("amenity", "police"): "police",
+    ("amenity", "fire_station"): "fire station", ("amenity", "post_office"): "post office",
+    ("amenity", "bank"): "bank", ("amenity", "cafe"): "cafe coffee", ("amenity", "restaurant"): "restaurant",
+    ("amenity", "fast_food"): "fast food restaurant", ("amenity", "bar"): "bar", ("amenity", "pub"): "pub bar",
+    ("amenity", "fuel"): "gas station", ("amenity", "cinema"): "cinema movie theater",
+    ("amenity", "theatre"): "theater", ("amenity", "place_of_worship"): "church",
+    ("amenity", "parking"): "parking", ("amenity", "bus_station"): "bus station",
+    ("shop", "mall"): "mall", ("shop", "supermarket"): "supermarket grocery", ("shop", "convenience"): "convenience store",
+    ("shop", "department_store"): "department store", ("landuse", "retail"): "mall shopping",
+    ("aeroway", "aerodrome"): "airport", ("railway", "station"): "station", ("public_transport", "station"): "station",
+    ("tourism", "hotel"): "hotel", ("tourism", "motel"): "motel hotel", ("tourism", "museum"): "museum",
+    ("tourism", "theme_park"): "theme park amusement park", ("tourism", "zoo"): "zoo",
+    ("leisure", "park"): "park", ("leisure", "stadium"): "stadium", ("leisure", "golf_course"): "golf course",
+    ("leisure", "sports_centre"): "gym sports center", ("leisure", "fitness_centre"): "gym fitness",
+}
 # Named ways that are not streets anyone gives as an address or destination.
 NOT_STREETS = {"footway", "path", "cycleway", "steps", "bridleway", "corridor", "platform", "bus_stop",
                "elevator", "proposed", "construction", "raceway", "abandoned", "razed"}
@@ -181,6 +214,12 @@ class Boundaries:
         return self.cache[key]
 
     def _contains(self, lat: float, lon: float) -> str | None:
+        return next(self._containing(lat, lon), None)
+
+    def all_containing(self, lat: float, lon: float) -> list[str]:
+        return list(dict.fromkeys(self._containing(lat, lon)))
+
+    def _containing(self, lat: float, lon: float):
         for name, (west, south, east, north), bands in self.items:
             if not (west <= lon <= east and south <= lat <= north):
                 continue
@@ -189,8 +228,7 @@ class Boundaries:
                 if (y1 > lat) != (y2 > lat) and lon < x1 + (lat - y1) * (x2 - x1) / (y2 - y1):
                     inside = not inside
             if inside:
-                return name
-        return None
+                yield name
 
 
 def read_features(path: Path):
@@ -204,12 +242,58 @@ def read_features(path: Path):
 
 
 def poi_weight(tags: dict) -> float | None:
-    """None when the feature is not a searchable point of interest."""
+    """None when the feature is not a searchable point of interest. A Wikidata item makes any named
+    feature one (a mall mapped only as `landuse=retail`) and marks it as known."""
     if any((k, tags.get(k)) in SKIP for k in tags):
         return None
-    if not any(k in tags for k in POI_KEYS):
+    known = 0.6 if tags.get("wikidata") else None
+    if not any(k in tags for k in POI_KEYS) and known is None:
         return None
-    return max((w for (k, v), w in PROMINENT.items() if tags.get(k) == v), default=0.2)
+    return max((w for (k, v), w in PROMINENT.items() if tags.get(k) == v), default=known or 0.2)
+
+
+def names(tags: dict, *keys: str) -> list[str]:
+    """Values of `keys`, `;`-lists split, without the main name."""
+    found = [v.strip() for k in keys for v in (tags.get(k) or "").split(";")]
+    return list(dict.fromkeys(v for v in found if v and v != tags.get("name")))
+
+
+def route_names(ref: str | None) -> list[str]:
+    """'MA 9;US 202' -> ['route 9', 'route 202', 'ma 9', 'us 202']: how people name numbered roads."""
+    refs = [r.strip() for r in (ref or "").split(";") if r.strip()]
+    numbers = [m.group(1) for r in refs if (m := re.search(r"(\d+[a-z]?)$", r.lower()))]
+    return list(dict.fromkeys([f"route {n}" for n in numbers] + [r.lower() for r in refs]))
+
+
+def categories(tags: dict) -> list[str]:
+    return list(dict.fromkeys(w for (k, v), w in CATEGORIES.items() if tags.get(k) == v))
+
+
+def area_words(*parts) -> str:
+    """Canonical words of all parts, each once, in order."""
+    words: list[str] = []
+    for part in parts:
+        for value in part if isinstance(part, (list, tuple, set)) else [part]:
+            words.extend(canonical(value).split())
+    return " ".join(dict.fromkeys(words))
+
+
+class Containers:
+    """Named campuses, hospitals, malls and airports, for the points inside them."""
+
+    def __init__(self) -> None:
+        self.areas = Boundaries()
+
+    def add(self, tags: dict, geometry: dict) -> None:
+        if geometry["type"] in ("Polygon", "MultiPolygon") and tags.get("name") \
+                and any((k, tags.get(k)) in CONTAINERS for k in tags):
+            if tags.get("landuse") == "retail" and not tags.get("wikidata"):
+                return  # every strip of shops is landuse=retail; only known ones name their insides
+            self.areas.add(" ; ".join([tags["name"], *names(tags, "short_name", "alt_name")]), geometry)
+
+    def around(self, lat: float, lon: float, own: str) -> list[str]:
+        return [part for label in self.areas.all_containing(lat, lon)
+                for part in label.split(" ; ") if label.split(" ; ")[0] != own]
 
 
 def build(features: Path, boundaries_path: Path | None, out: Path, agency: str, osm_timestamp: str,
@@ -221,26 +305,31 @@ def build(features: Path, boundaries_path: Path | None, out: Path, agency: str, 
                     and geometry["type"] in ("Polygon", "MultiPolygon"):
                 bounds.add(tags["name"], geometry)
 
+    containers = Containers()
+    for tags, geometry in read_features(features):
+        containers.add(tags, geometry)
+
     places, towns, streets, addresses, pois = [], [], {}, [], []
     for tags, geometry in read_features(features):
         lat, lon = representative(geometry)
         name = tags.get("name")
         if tags.get("place") in PLACES and name:
-            places.append((name, lat, lon, PLACES[tags["place"]]))
+            places.append((name, lat, lon, PLACES[tags["place"]], names(tags, *ALIAS_KEYS)))
             if tags["place"] in TOWN_PLACES:
                 towns.append((name, lat, lon))
             continue
         if tags.get("highway") and tags["highway"] not in NOT_STREETS and name \
                 and geometry["type"] in ("LineString", "MultiLineString"):
-            streets.setdefault(name, []).append((lat, lon))
+            streets.setdefault(name, []).append((lat, lon, names(tags, "alt_name") + route_names(tags.get("ref"))))
             continue
         street = tags.get("addr:street") or tags.get("addr:place")
         if tags.get("addr:housenumber") and street:
-            addresses.append((tags["addr:housenumber"], street, tags.get("addr:city"), lat, lon))
+            addresses.append((tags["addr:housenumber"], street, tags.get("addr:city"), tags.get("addr:postcode"), lat, lon))
         weight = poi_weight(tags) if name else None
         if weight is not None:
             label = f'{tags["addr:housenumber"]} {street}' if tags.get("addr:housenumber") and street else None
-            pois.append((name, label, tags.get("addr:city"), lat, lon, weight))
+            extra = containers.around(lat, lon, name) + categories(tags) + [tags.get("addr:postcode") or ""]
+            pois.append((name, label, tags.get("addr:city"), lat, lon, weight, extra, names(tags, *ALIAS_KEYS)))
 
     town_grid: dict[tuple[int, int], list[tuple[str, float, float]]] = {}
     for town in towns:
@@ -290,44 +379,68 @@ def build(features: Path, boundaries_path: Path | None, out: Path, agency: str, 
     db.executemany("INSERT INTO meta VALUES (?, ?)", meta.items())
     db.executemany("INSERT INTO abbreviation VALUES (?, ?)", sorted(ABBREVIATIONS.items()))
 
+    aliases_written = 0
+
     def insert(kind: int, name: str, detail: str | None, city: str | None, lat: float, lon: float,
-               weight: float) -> int:
-        cursor = db.execute(
-            "INSERT INTO entry(kind, name, detail, lat, lon, weight, search, area) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-            (kind, name, detail, micro(lat), micro(lon), weight, canonical(name), canonical(city)))
-        return cursor.lastrowid
+               weight: float, extra: list[str] = (), aliases: list[str] = ()) -> int:
+        nonlocal aliases_written
+        area = area_words(city, extra)
+        row = (kind, name, detail, micro(lat), micro(lon), weight)
+        sql = "INSERT INTO entry(kind, name, detail, lat, lon, weight, search, area) VALUES (?, ?, ?, ?, ?, ?, ?, ?)"
+        main = db.execute(sql, (*row, canonical(name), area)).lastrowid
+        for alias in dict.fromkeys(canonical(a) for a in aliases):
+            if alias and alias != canonical(name):
+                db.execute(sql, (*row, alias, area))
+                aliases_written += 1
+        return main
 
-    for name, lat, lon, weight in places:
+    for name, lat, lon, weight, aliases in places:
         city = bounds.city(lat, lon)
-        insert(KIND_PLACE, name, city if city != name else None, city if city != name else None, lat, lon, weight)
+        insert(KIND_PLACE, name, city if city != name else None, city if city != name else None, lat, lon, weight,
+               aliases=aliases)
 
-    # One street entry per name and city, at the segment closest to the mean of its segments.
+    # Addresses first: their postcodes go into the street entries' `area`.
+    located = [(number, street, city_of(lat, lon, tagged_city), postcode, lat, lon)
+               for number, street, tagged_city, postcode, lat, lon in addresses]
+    postcodes: dict[tuple[str, str], set[str]] = {}
+    for _, street, city, postcode, _, _ in located:
+        if postcode:
+            postcodes.setdefault((canonical(street), canonical(city)), set()).add(postcode.strip()[:5])
+    town_points = {canonical(name): (lat, lon) for name, lat, lon in towns}
+
+    # One street entry per name and city: the segment nearest the town's centre (where a searcher
+    # most likely means, "Main Street, Northampton" is downtown), else nearest the mean of its segments.
     street_ids: dict[tuple[str, str | None], int] = {}
     by_city: dict[tuple[str, str | None], list[tuple[float, float]]] = {}
+    street_aliases: dict[tuple[str, str | None], list[str]] = {}
     for name, segments in streets.items():
-        for lat, lon in segments:
-            by_city.setdefault((name, city_of(lat, lon, None)), []).append((lat, lon))
+        for lat, lon, aliases in segments:
+            key = (name, city_of(lat, lon, None))
+            by_city.setdefault(key, []).append((lat, lon))
+            street_aliases.setdefault(key, []).extend(aliases)
     for (name, city), segments in by_city.items():
-        mlat = sum(s[0] for s in segments) / len(segments)
-        mlon = sum(s[1] for s in segments) / len(segments)
+        mlat, mlon = town_points.get(canonical(city)) or (sum(s[0] for s in segments) / len(segments),
+                                                           sum(s[1] for s in segments) / len(segments))
         lat, lon = min(segments, key=lambda s: (s[0] - mlat) ** 2 + (s[1] - mlon) ** 2)
-        street_ids[(canonical(name), canonical(city))] = insert(KIND_STREET, name, city, city, lat, lon, 0.3)
+        key = (canonical(name), canonical(city))
+        street_ids[key] = insert(KIND_STREET, name, city, city, lat, lon, 0.3, sorted(postcodes.get(key, ())),
+                                 street_aliases[(name, city)])
 
     numbers = 0
-    for number, street, tagged_city, lat, lon in addresses:
-        city = city_of(lat, lon, tagged_city)
+    for number, street, city, _, lat, lon in located:
         key = (canonical(street), canonical(city))
         street_id = street_ids.get(key)
         if street_id is None:  # addressed but the street is outside the clip or unnamed there
-            street_id = street_ids[key] = insert(KIND_STREET, street, city, city, lat, lon, 0.3)
+            street_id = street_ids[key] = insert(KIND_STREET, street, city, city, lat, lon, 0.3,
+                                                 sorted(postcodes.get(key, ())))
         for value in housenumbers(number):
             numbers += db.execute("INSERT OR IGNORE INTO housenumber VALUES (?, ?, ?, ?, ?)",
                                   (street_id, value, micro(lat), micro(lon), cell(micro(lat), micro(lon)))).rowcount
 
-    for name, label, tagged_city, lat, lon, weight in pois:
+    for name, label, tagged_city, lat, lon, weight, extra, aliases in pois:
         city = city_of(lat, lon, tagged_city)
         detail = ", ".join(x for x in (label, city) if x) or None
-        insert(KIND_POI, name, detail, city, lat, lon, weight)
+        insert(KIND_POI, name, detail, city, lat, lon, weight, extra, aliases)
 
     db.executescript("""
         CREATE INDEX housenumber_cell ON housenumber(cell);
@@ -341,7 +454,9 @@ def build(features: Path, boundaries_path: Path | None, out: Path, agency: str, 
     kinds = dict(db.execute("SELECT kind, count(*) FROM entry GROUP BY kind").fetchall())
     db.close()
     return {"streets": kinds.get(KIND_STREET, 0), "pois": kinds.get(KIND_POI, 0), "places": kinds.get(KIND_PLACE, 0),
-            "housenumbers": numbers, "boundaries": len(bounds.items), "city_sources": city_sources}
+            "housenumbers": numbers, "boundaries": len(bounds.items), "containers": len(containers.areas.items),
+            "aliases": aliases_written,
+            "city_sources": city_sources}
 
 
 def pack_pattern(agency: str) -> re.Pattern[str]:

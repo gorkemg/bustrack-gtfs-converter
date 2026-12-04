@@ -137,6 +137,90 @@ class PlacesPackTests(unittest.TestCase):
         self.assertLess(workflow.index("name: Publish Street Packs"), workflow.index("name: Build Places Packs"))
         self.assertLess(workflow.index("name: Build Places Packs"), workflow.index("name: Publish Places Packs"))
         self.assertIn('scripts/publish_places.sh "${agency}${suffix}" "$agency"', workflow)
+        places_step = workflow[workflow.index("name: Build Places Packs"):workflow.index("name: Publish Places Packs")]
+        self.assertIn('osmium tags-filter --overwrite "osm/${agency}-clip.osm.pbf" \\\n', places_step)
+        self.assertNotIn("streets.osm.pbf", places_step)  # the whole agency clip, not the stop buffer
+
+
+CAMPUS = [[-72.54, 42.38], [-72.52, 42.38], [-72.52, 42.40], [-72.54, 42.40], [-72.54, 42.38]]
+STRIP = [[-72.50, 42.30], [-72.49, 42.30], [-72.49, 42.31], [-72.50, 42.31], [-72.50, 42.30]]
+
+
+class PlacesEnrichmentTests(unittest.TestCase):
+    """Other names, surrounding campuses, categories, postcodes and route numbers."""
+
+    def setUp(self) -> None:
+        self.work = Path(tempfile.mkdtemp())
+        features = [
+            feature({"amenity": "university", "name": "University of Testachusetts", "short_name": "UTest",
+                     "alt_name": "Test U;UT Amherst"}, {"type": "Polygon", "coordinates": [CAMPUS]}),
+            feature({"building": "college", "name": "Campus Center"}, point(42.39, -72.53)),
+            feature({"amenity": "cafe", "name": "Bean There", "addr:postcode": "01003-9300"}, point(42.395, -72.535)),
+            feature({"landuse": "retail", "name": "Testville Mall", "wikidata": "Q1"},
+                    {"type": "Polygon", "coordinates": [[[-72.48, 42.30], [-72.47, 42.30], [-72.47, 42.31],
+                                                         [-72.48, 42.31], [-72.48, 42.30]]]}),
+            feature({"landuse": "retail", "name": "Strip"}, {"type": "Polygon", "coordinates": [STRIP]}),
+            feature({"shop": "clothes", "name": "Strip Shop"}, point(42.305, -72.495)),
+            feature({"aeroway": "aerodrome", "name": "Testtown Regional Airport", "iata": "TTR"},
+                    point(42.35, -72.45)),
+            feature({"highway": "primary", "name": "Russell Street", "ref": "MA 9;US 202"},
+                    line((42.36, -72.64), (42.36, -72.62))),
+            feature({"highway": "primary", "name": "Russell Street"}, line((42.36, -72.70), (42.36, -72.68))),
+            feature({"addr:housenumber": "5", "addr:street": "Russell Street", "addr:postcode": "01035"},
+                    point(42.361, -72.63)),
+            feature({"place": "town", "name": "Testtown"}, point(42.36, -72.66)),
+        ]
+        (self.work / "features.geojsonseq").write_text("".join(features), encoding="utf-8")
+        self.db_path = self.work / "places.sqlite"
+        self.stats = pp.build(self.work / "features.geojsonseq", None, self.db_path, "pvta", "", NOW)
+        self.db = sqlite3.connect(self.db_path)
+
+    def tearDown(self) -> None:
+        self.db.close()
+
+    def rows(self, name: str) -> list[tuple[str, str]]:
+        return self.db.execute("SELECT search, area FROM entry WHERE name = ? ORDER BY id", (name,)).fetchall()
+
+    def test_other_names_get_rows_of_their_own(self) -> None:
+        rows = self.rows("University of Testachusetts")
+        self.assertEqual([r[0] for r in rows], ["university of testachusetts", "test u", "ut amherst", "utest"])
+        self.assertEqual(len({r[1] for r in rows}), 1)  # same area, position and display everywhere
+        self.assertEqual([r[0] for r in self.rows("Testtown Regional Airport")],
+                         ["testtown regional airport", "ttr"])
+        self.assertGreaterEqual(self.stats["aliases"], 4)
+
+    def test_points_inside_a_campus_carry_its_names(self) -> None:
+        (search, area), = self.rows("Campus Center")
+        self.assertEqual(search, "campus center")
+        for word in ("university", "testachusetts", "utest", "test", "u", "ut", "amherst"):
+            self.assertIn(word, area.split())
+        self.assertNotIn("testachusetts", self.rows("University of Testachusetts")[0][1])  # not its own container
+
+    def test_categories_and_postcodes_live_in_area(self) -> None:
+        (_, area), = self.rows("Bean There")
+        self.assertIn("cafe coffee", area)
+        self.assertIn("01003", area.split())
+        self.assertIn("airport", self.rows("Testtown Regional Airport")[0][1].split())
+
+    def test_only_known_retail_areas_are_places_and_containers(self) -> None:
+        (_, mall_area), = self.rows("Testville Mall")  # a Wikidata item makes landuse=retail a place
+        self.assertIn("mall", mall_area.split())
+        self.assertEqual(self.rows("Strip"), [])
+        (_, shop_area), = self.rows("Strip Shop")
+        self.assertNotIn("strip", shop_area.split())
+
+    def test_streets_carry_route_numbers_postcodes_and_sit_near_the_town(self) -> None:
+        streets = self.db.execute("SELECT search, area, lon FROM entry WHERE kind = 1 ORDER BY id").fetchall()
+        self.assertEqual([s[0] for s in streets],
+                         ["russell street", "route 9", "route 202", "ma 9", "us 202"])
+        self.assertIn("01035", streets[0][1].split())
+        # Both pieces lie in Testtown (nearest town); the entry sits on the piece nearest the town node.
+        self.assertEqual(streets[0][2], -72_680_000)
+
+    def test_route_names(self) -> None:
+        self.assertEqual(pp.route_names("MA 9;US 202"), ["route 9", "route 202", "ma 9", "us 202"])
+        self.assertEqual(pp.route_names("I 15"), ["route 15", "i 15"])
+        self.assertEqual(pp.route_names(None), [])
 
 
 if __name__ == "__main__":
