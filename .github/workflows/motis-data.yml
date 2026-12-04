@@ -344,8 +344,9 @@ jobs:
             scripts/publish_streets.sh "${agency}${suffix}" "$agency" "streets/${agency}.tar.xz" "$MOTIS_VERSION" "$unpacked" "$osm_ts"
           done
 
-      # Places packs for offline address search: addresses, streets and named places of the same stop-buffer clip
-      # (scripts/places_pack.py), cities from the municipal boundaries of the whole agency clip.
+      # Places packs for offline address search: addresses, streets and named places of the whole agency clip
+      # (its bounding box, not the street pack's stop buffer: destinations out of walking range are searched
+      # too), cities from its municipal boundaries (scripts/places_pack.py).
       - name: Build Places Packs
         if: env.SKIP_BUILD != 'true'
         run: |
@@ -353,13 +354,13 @@ jobs:
           for agency in $(python -c 'import json; print(" ".join(a["id"] for a in json.load(open("config/routing.json"))["agencies"]))'); do
             dir="places/${agency}"
             mkdir -p "$dir/pack"
-            osmium tags-filter --overwrite "streets/${agency}/streets.osm.pbf" \
+            osmium tags-filter --overwrite "osm/${agency}-clip.osm.pbf" \
               nwr/addr:housenumber nwr/place w/highway nwr/name -o "$dir/features.osm.pbf"
             osmium export --overwrite -f geojsonseq "$dir/features.osm.pbf" -o "$dir/features.geojsonseq"
             osmium tags-filter --overwrite "osm/${agency}-clip.osm.pbf" r/boundary=administrative -o "$dir/boundaries.osm.pbf"
             osmium export --overwrite -f geojsonseq --geometry-types polygon "$dir/boundaries.osm.pbf" \
               -o "$dir/boundaries.geojsonseq"
-            osm_ts=$(osmium fileinfo -e -g data.timestamp.last "streets/${agency}/streets.osm.pbf" || true)
+            osm_ts=$(osmium fileinfo -e -g data.timestamp.last "osm/${agency}-clip.osm.pbf" || true)
             python scripts/places_pack.py build --agency "$agency" --features "$dir/features.geojsonseq" \
               --boundaries "$dir/boundaries.geojsonseq" --osm-timestamp "$osm_ts" --out "$dir/pack/places.sqlite" \
               | tee -a "$GITHUB_STEP_SUMMARY"
