@@ -418,7 +418,7 @@ jobs:
             area="osm/${agency}-places.osm.pbf"
             core=()
             if [ -f "$area" ]; then
-              core=(--core-bbox "$(python -c 'import json,sys; a={x["id"]: x for x in json.load(open("config/routing.json"))["agencies"]}[sys.argv[1]]; print(",".join(str(v) for v in a["bbox"]))' "$agency")")
+              core=("--core-bbox=$(python -c 'import json,sys; a={x["id"]: x for x in json.load(open("config/routing.json"))["agencies"]}[sys.argv[1]]; print(",".join(str(v) for v in a["bbox"]))' "$agency")")  # "=": the value starts with "-"
             else
               area="osm/${agency}-clip.osm.pbf"
             fi

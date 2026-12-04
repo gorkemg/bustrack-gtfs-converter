@@ -110,6 +110,12 @@ class PlacesPackTests(unittest.TestCase):
         self.assertEqual(weights["Outerville"], dict(self.db.execute(
             "SELECT name, weight FROM entry WHERE name = 'Outerville'"))["Outerville"] * pp.OUTSIDE_CORE_WEIGHT)
 
+    def test_cli_takes_a_core_box_with_negative_longitudes(self) -> None:
+        with redirect_stdout(io.StringIO()):
+            pp.main(["build", "--agency", "pvta", "--features", str(self.work / "features.geojsonseq"),
+                     "--core-bbox=-72.53,42.37,-72.51,42.39", "--out", str(self.work / "cli.sqlite")])
+        self.assertTrue((self.work / "cli.sqlite").is_file())
+
     def test_meta_and_abbreviations_ship_with_the_pack(self) -> None:
         meta = dict(self.db.execute("SELECT key, value FROM meta"))
         self.assertEqual((meta["schema"], meta["format"], meta["agency"]), ("1", "places-v1", "pvta"))
@@ -169,6 +175,7 @@ class PlacesPackTests(unittest.TestCase):
         self.assertIn('area="osm/${agency}-places.osm.pbf"', places_step)
         self.assertIn('area="osm/${agency}-clip.osm.pbf"', places_step)
         self.assertIn('"${points[@]}" "${core[@]}"', places_step)
+        self.assertIn('core=("--core-bbox=$(', places_step)  # a separate "-72.98,…" would parse as an option
         self.assertIn('osmium tags-filter --overwrite "$area" \\\n', places_step)
         self.assertIn('places_pack.py coverage --agency "$agency" --gtfs "build/${agency}.gtfs.zip"', places_step)
         self.assertNotIn("streets.osm.pbf", places_step)  # the whole agency clip, not the stop buffer
