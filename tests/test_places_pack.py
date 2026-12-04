@@ -1,0 +1,143 @@
+import io
+import json
+import sqlite3
+import tempfile
+import unittest
+from contextlib import redirect_stdout
+from datetime import datetime, timezone
+from pathlib import Path
+
+from scripts import places_pack as pp
+
+ROOT = Path(__file__).resolve().parent.parent
+NOW = datetime(2026, 12, 4, 7, 0, tzinfo=timezone.utc)
+# Testtown: a square municipal boundary around (42.38, -72.52).
+TOWN = [[-72.53, 42.37], [-72.51, 42.37], [-72.51, 42.39], [-72.53, 42.39], [-72.53, 42.37]]
+
+
+def feature(tags: dict, geometry: dict) -> str:
+    return "\x1e" + json.dumps({"type": "Feature", "properties": tags, "geometry": geometry}) + "\n"
+
+
+def point(lat: float, lon: float) -> dict:
+    return {"type": "Point", "coordinates": [lon, lat]}
+
+
+def line(*coords: tuple[float, float]) -> dict:
+    return {"type": "LineString", "coordinates": [[lon, lat] for lat, lon in coords]}
+
+
+class PlacesPackTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.work = Path(tempfile.mkdtemp())
+        features = [
+            feature({"highway": "residential", "name": "Main St"}, line((42.380, -72.525), (42.380, -72.515))),
+            feature({"highway": "footway", "name": "Campus Walk"}, line((42.381, -72.525), (42.381, -72.515))),
+            feature({"addr:housenumber": "12", "addr:street": "Main St"}, point(42.3801, -72.5201)),
+            feature({"addr:housenumber": "14;16", "addr:street": "Main St"}, point(42.3801, -72.5191)),
+            feature({"addr:housenumber": "3", "addr:street": "Elm Street", "addr:city": "Florence"}, point(42.40, -72.60)),
+            feature({"amenity": "university", "name": "Test University", "addr:housenumber": "1",
+                     "addr:street": "Main St"}, point(42.3805, -72.5200)),
+            feature({"shop": "convenience", "name": "Smith's Market"}, point(42.3802, -72.5180)),
+            feature({"highway": "bus_stop", "name": "Main St Stop", "public_transport": "platform"}, point(42.38, -72.52)),
+            feature({"place": "town", "name": "Testtown"}, point(42.38, -72.52)),
+            feature({"place": "village", "name": "Outerville"}, point(42.45, -72.45)),
+            feature({"addr:housenumber": "7", "addr:street": "Far Road"}, point(42.452, -72.452)),
+        ]
+        (self.work / "features.geojsonseq").write_text("".join(features), encoding="utf-8")
+        boundaries = [
+            feature({"boundary": "administrative", "admin_level": "8", "name": "Testtown"},
+                    {"type": "Polygon", "coordinates": [TOWN]}),
+            feature({"boundary": "administrative", "admin_level": "6", "name": "County"},
+                    {"type": "Polygon", "coordinates": [[[-73, 42], [-72, 42], [-72, 43], [-73, 43], [-73, 42]]]}),
+        ]
+        (self.work / "boundaries.geojsonseq").write_text("".join(boundaries), encoding="utf-8")
+        self.db_path = self.work / "places.sqlite"
+        self.stats = pp.build(self.work / "features.geojsonseq", self.work / "boundaries.geojsonseq", self.db_path,
+                              "pvta", "2026-12-01T10:00:00Z", NOW)
+        self.db = sqlite3.connect(self.db_path)
+
+    def tearDown(self) -> None:
+        self.db.close()
+
+    def test_canonical_form_expands_abbreviations_and_drops_apostrophes(self) -> None:
+        self.assertEqual(pp.canonical("Smith's N. Main St"), "smiths north main street")
+        self.assertEqual(pp.canonical("981 W 100 S"), "981 west 100 south")
+        self.assertEqual(pp.canonical("Stop & Shop"), "stop and shop")
+        self.assertEqual(pp.canonical(None), "")
+
+    def test_housenumbers_split_lists_and_ranges(self) -> None:
+        self.assertEqual(pp.housenumbers("23;25"), ["23", "25"])
+        self.assertEqual(pp.housenumbers("12 A"), ["12a"])
+        self.assertEqual(pp.housenumbers("1-3"), ["1-3", "1"])
+
+    def test_cell_uses_floor_division_of_microdegrees(self) -> None:
+        self.assertEqual(pp.cell(42_380_100, -72_520_100), 42_380 * 1_000_000 - 72_521)
+
+    def test_streets_and_cities_come_from_boundaries_tags_and_nearest_town(self) -> None:
+        rows = self.db.execute("SELECT name, detail, area FROM entry WHERE kind = 1 ORDER BY name").fetchall()
+        self.assertEqual(rows, [("Elm Street", "Florence", "florence"), ("Far Road", "Outerville", "outerville"),
+                                ("Main St", "Testtown", "testtown")])  # the footway is no street
+        numbers = self.db.execute("SELECT h.number, h.cell FROM housenumber h JOIN entry e ON e.id = h.street "
+                                  "WHERE e.name = 'Main St' ORDER BY h.number").fetchall()
+        self.assertEqual([n for n, _ in numbers], ["1", "12", "14", "16"])  # the university has an address too
+        self.assertEqual(numbers[1][1], pp.cell(42_380_100, -72_520_100))
+
+    def test_points_of_interest_carry_address_and_weight(self) -> None:
+        rows = dict((n, (d, w)) for n, d, w in self.db.execute("SELECT name, detail, weight FROM entry WHERE kind = 2"))
+        self.assertEqual(rows["Test University"], ("1 Main St, Testtown", 1.0))
+        self.assertEqual(rows["Smith's Market"], ("Testtown", 0.2))
+        self.assertNotIn("Main St Stop", rows)  # stops come from the GTFS feed on the device
+        places = self.db.execute("SELECT name, detail FROM entry WHERE kind = 3 ORDER BY name").fetchall()
+        self.assertEqual(places, [("Outerville", None), ("Testtown", None)])
+
+    def test_full_text_index_matches_canonical_prefixes(self) -> None:
+        def match(expression: str) -> list[str]:
+            return [r[0] for r in self.db.execute(
+                "SELECT e.name FROM entry_fts JOIN entry e ON e.id = entry_fts.rowid WHERE entry_fts MATCH ? "
+                "ORDER BY e.name", (expression,))]
+        self.assertEqual(match('"main" AND "street"'), ["Main St"])
+        self.assertEqual(match('"smiths"'), ["Smith's Market"])
+        self.assertEqual(match('"univ"* AND "testtown"'), ["Test University"])  # city words live in `area`
+
+    def test_meta_and_abbreviations_ship_with_the_pack(self) -> None:
+        meta = dict(self.db.execute("SELECT key, value FROM meta"))
+        self.assertEqual((meta["schema"], meta["format"], meta["agency"]), ("1", "places-v1", "pvta"))
+        self.assertEqual(meta["osm_timestamp"], "2026-12-01T10:00:00Z")
+        abbreviations = dict(self.db.execute("SELECT short, long FROM abbreviation"))
+        self.assertEqual(abbreviations["st"], "street")
+        self.assertEqual(abbreviations, pp.ABBREVIATIONS)
+        self.assertEqual(self.stats["housenumbers"], 6)
+        self.assertEqual(self.stats["boundaries"], 1)
+
+    def test_describe_and_prune(self) -> None:
+        pack = self.work / "pvta.tar.xz"
+        pack.write_bytes(b"places")
+        manifest, name = pp.describe("pvta", pack, "https://x.test/pvta-prerelease/", 9, "", NOW)
+        self.assertRegex(name, pp.pack_pattern("pvta"))
+        self.assertEqual(manifest["format"], "places-v1")
+        self.assertEqual(manifest["asset"]["url"], f"https://x.test/pvta-prerelease/{name}")
+        self.assertNotIn("osm_timestamp", manifest)
+        names = [name, "pvta-places-20261127-12345678.tar.xz", "pvta-streets-20261127-12345678.tar.xz", "places.json"]
+        self.assertEqual(pp.stale("pvta", names, name), ["pvta-places-20261127-12345678.tar.xz"])
+
+    def test_cli_describe_round_trip(self) -> None:
+        pack = self.work / "uta.tar.xz"
+        pack.write_bytes(b"pack")
+        stdout = io.StringIO()
+        with redirect_stdout(stdout):
+            pp.main(["describe", "--agency", "uta", "--pack", str(pack), "--base-url", "https://x.test/uta",
+                     "--unpacked-size", "5", "--out-dir", str(self.work / "out")])
+        name = stdout.getvalue().strip().removeprefix("asset=")
+        self.assertTrue((self.work / "out" / name).is_file())
+        self.assertEqual(json.loads((self.work / "out" / "places.json").read_text())["asset"]["name"], name)
+
+    def test_workflow_publishes_places_after_streets(self) -> None:
+        workflow = (ROOT / ".github" / "workflows" / "motis-data.yml").read_text(encoding="utf-8")
+        self.assertLess(workflow.index("name: Publish Street Packs"), workflow.index("name: Build Places Packs"))
+        self.assertLess(workflow.index("name: Build Places Packs"), workflow.index("name: Publish Places Packs"))
+        self.assertIn('scripts/publish_places.sh "${agency}${suffix}" "$agency"', workflow)
+
+
+if __name__ == "__main__":
+    unittest.main()
