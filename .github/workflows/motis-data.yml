@@ -10,6 +10,9 @@ name: MOTIS Routing Data
 # extracts clipped to each agency's bounding box.
 # Output: release `motis` (production) or `motis-prerelease` (beta) with
 # motis-data.tar.zst, motis-data.tar.zst.sha256 and build-info.json.
+# Also the street packs for on-device walking (scripts/streets_pack.py):
+# streets.json and {agency}-streets-*.tar.xz in each agency release
+# ({agency} or {agency}-prerelease), next to feeds.json.
 
 on:
   workflow_run:
@@ -103,6 +106,14 @@ jobs:
             echo "No previous dataset; building."
             exit 0
           fi
+          suffix=""
+          if [ "$CHANNEL" = "beta" ]; then suffix="-prerelease"; fi
+          for agency in $(python -c 'import json; print(" ".join(a["id"] for a in json.load(open("config/routing.json"))["agencies"]))'); do
+            if ! gh release view "${agency}${suffix}" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name' | grep -qx streets.json; then
+              echo "${agency}${suffix} has no street pack yet; building."
+              exit 0
+            fi
+          done
           if python - <<'PY2'
           import hashlib, json, pathlib, sys
           previous = json.load(open("previous/build-info.json")).get("inputs", {})
@@ -285,3 +296,45 @@ jobs:
           make_latest: false
           append_body: false
           generate_release_notes: false
+
+      # Street packs come after the server dataset, so a failure here never holds back routing data. Each pack is
+      # the agency's OSM clip cut to 1.5 km around its stops and imported by the same MOTIS binary (street graph
+      # only), so its osr files match the server's format (streets.json `format`: osr@motis-{version}).
+      - name: Build Street Packs
+        if: env.SKIP_BUILD != 'true'
+        run: |
+          version=$(python -c 'import json; print(json.load(open("config/routing.json"))["motis"]["version"])')
+          echo "MOTIS_VERSION=${version}" >> "$GITHUB_ENV"
+          mkdir -p streets
+          for agency in $(python -c 'import json; print(" ".join(a["id"] for a in json.load(open("config/routing.json"))["agencies"]))'); do
+            dir="streets/${agency}"
+            mkdir -p "$dir/pack"
+            python scripts/streets_pack.py poly --gtfs "build/${agency}.gtfs.zip" --out "$dir/stops.poly"
+            osmium extract --overwrite --strategy complete_ways -p "$dir/stops.poly" \
+              "osm/${agency}-clip.osm.pbf" -o "$dir/streets.osm.pbf"
+            python scripts/streets_pack.py config --out "$dir/config.yml"
+            ( cd "$dir" && ../../motis/motis import )
+            test -s "$dir/data/osr/routing.bin"
+            cp -R "$dir/data/osr" "$dir/pack/osr"
+            python scripts/streets_pack.py copyright --out "$dir/pack/COPYRIGHT.txt"
+            unpacked=$(du -sb "$dir/pack" | cut -f1)
+            osm_ts=$(osmium fileinfo -e -g data.timestamp.last "$dir/streets.osm.pbf" || true)
+            tar --format ustar --owner 0 --group 0 --numeric-owner -C "$dir/pack" -cf - COPYRIGHT.txt osr \
+              | xz -9e -T0 > "streets/${agency}.tar.xz"
+            printf '%s\t%s\n' "$unpacked" "$osm_ts" > "streets/${agency}.meta"
+            echo "${agency} street pack: $(du -h "streets/${agency}.tar.xz" | cut -f1) download, $(du -sh "$dir/pack" | cut -f1) unpacked" \
+              | tee -a "$GITHUB_STEP_SUMMARY"
+          done
+
+      - name: Publish Street Packs
+        if: env.SKIP_BUILD != 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+        run: |
+          suffix=""
+          if [ "$CHANNEL" = "beta" ]; then suffix="-prerelease"; fi
+          for agency in $(python -c 'import json; print(" ".join(a["id"] for a in json.load(open("config/routing.json"))["agencies"]))'); do
+            IFS=$'\t' read -r unpacked osm_ts < "streets/${agency}.meta"
+            scripts/publish_streets.sh "${agency}${suffix}" "$agency" "streets/${agency}.tar.xz" "$MOTIS_VERSION" "$unpacked" "$osm_ts"
+          done
