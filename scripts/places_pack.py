@@ -21,7 +21,7 @@ Schema (`format` places-v1; apps read only formats they know):
           lat INTEGER, lon INTEGER, weight REAL, search TEXT, area TEXT)
     entry_fts USING fts5(search, area, content='entry', content_rowid='id')
     housenumber(street INTEGER, number TEXT, lat INTEGER, lon INTEGER, cell INTEGER,
-                PRIMARY KEY(street, number)) WITHOUT ROWID
+                PRIMARY KEY(number, street)) WITHOUT ROWID
     INDEX housenumber_cell ON housenumber(cell)
 
 kind: 1 street, 2 point of interest, 3 place (city, town, neighbourhood).
@@ -31,7 +31,8 @@ canonical forms of name and city: lower case, apostrophes dropped, every token
 replaced by its long form from `abbreviation` (St -> street, N -> north), so
 the app canonicalizes a query with the same table and both sides agree.
 `weight` (0..1) ranks prominent places (universities, hospitals, stations)
-above shops. House numbers belong to a street entry; `cell` is
+above shops. House numbers belong to a street entry and are keyed by number
+first, so "12 main" reads only the streets that have a 12; `cell` is
 floor(lat / 1000) * 1000000 + floor(lon / 1000) (about 100 m) for reverse
 geocoding. Cities come from `addr:city`, else the municipal boundary
 (admin_level 8) that contains the point, else the nearest town node.
@@ -280,7 +281,7 @@ def build(features: Path, boundaries_path: Path | None, out: Path, agency: str, 
         CREATE TABLE entry(id INTEGER PRIMARY KEY, kind INTEGER, name TEXT, detail TEXT,
                            lat INTEGER, lon INTEGER, weight REAL, search TEXT, area TEXT);
         CREATE TABLE housenumber(street INTEGER, number TEXT, lat INTEGER, lon INTEGER, cell INTEGER,
-                                 PRIMARY KEY(street, number)) WITHOUT ROWID;
+                                 PRIMARY KEY(number, street)) WITHOUT ROWID;
     """)
     meta = {"schema": str(SCHEMA_VERSION), "format": FORMAT, "agency": agency,
             "generated_at": now.astimezone(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")}
