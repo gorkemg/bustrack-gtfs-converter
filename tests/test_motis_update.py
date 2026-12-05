@@ -213,6 +213,19 @@ class StatusReportTests(unittest.TestCase):
         self.assertFalse(snapshot["host"]["reboot_required"])
         self.assertIsNone(snapshot["host"]["memory"])
         self.assertEqual(snapshot["updater"]["consecutive_failures"], 0)
+        self.assertIsNone(snapshot["motis"]["motis_version"])
+        self.assertIsNone(snapshot["motis"]["agencies"])
+
+    def test_build_status_includes_build_info(self) -> None:
+        snapshot = motis_update.build_status(
+            now=self.NOW, state={}, channel="production", boot_id=None, uptime_seconds=None,
+            meminfo={}, disk=None, load1=None, reboot_required_since=None, updates=None, unit=None,
+            build_info={"motis_version": "2.11.4", "agencies": ["pvta", "uta"], "inputs": {"uta.zip": "b", "pvta.zip": "a"}, "smoke_trips": {}},
+        )
+        self.assertEqual(snapshot["motis"]["motis_version"], "2.11.4")
+        self.assertEqual(snapshot["motis"]["agencies"], ["pvta", "uta"])
+        self.assertEqual(snapshot["motis"]["inputs"], ["pvta.zip", "uta.zip"])
+        self.assertNotIn("smoke_trips", str(snapshot))
 
 
 class ReportCommandTests(unittest.TestCase):
@@ -228,4 +241,20 @@ class ReportCommandTests(unittest.TestCase):
             data = json.loads(paths.status_file.read_text(encoding="utf-8"))
             self.assertEqual(data["motis"]["active_release"], "r1")
             self.assertEqual(data["motis"]["channel"], "beta")
+            self.assertIsNone(data["motis"]["motis_version"])
+
+    def test_report_reads_active_build_info(self) -> None:
+        import json
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as root:
+            paths = motis_update.Paths(Path(root))
+            paths.state.write_text(json.dumps({"active_release": "r1"}), encoding="utf-8")
+            (paths.releases / "r1" / "data").mkdir(parents=True)
+            (paths.releases / "r1" / "data" / "build-info.json").write_text(json.dumps({"motis_version": "2.11.4", "agencies": ["pvta"]}), encoding="utf-8")
+            args = motis_update.parse_args(["--root", root, "report", "--channel", "production"])
+            self.assertEqual(args.func(args, paths), 0)
+            data = json.loads(paths.status_file.read_text(encoding="utf-8"))
+            self.assertEqual(data["motis"]["motis_version"], "2.11.4")
+            self.assertEqual(data["motis"]["agencies"], ["pvta"])
             self.assertEqual(paths.status_file.stat().st_mode & 0o777, 0o644)
