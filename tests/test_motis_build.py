@@ -63,7 +63,7 @@ class MotisBuildTests(unittest.TestCase):
     def test_osm_clip_commands_use_bbox(self) -> None:
         commands = motis_build.osm_clip_commands(self.config)
         self.assertEqual(commands[0][:2], ["osmium", "extract"])
-        self.assertIn("-72.9822,41.8675,-72.139,42.5247", commands[0])
+        self.assertIn("-73.3038,41.8675,-71.7452,42.646", commands[0])
         self.assertEqual(commands[0][-1], "osm/pvta-clip.osm.pbf")
 
     def test_osm_cache_key_follows_only_what_the_clips_depend_on(self) -> None:
@@ -72,7 +72,7 @@ class MotisBuildTests(unittest.TestCase):
         other["agencies"][0]["smoke_trip"] = {"from": [0, 0], "to": [1, 1]}
         other["agencies"][0]["address_points"] = {"source": "massgis"}
         self.assertEqual(motis_build.osm_cache_key(other), key)
-        other["agencies"][0]["bbox"] = [-73.0, 41.8675, -72.139, 42.5247]
+        other["agencies"][0]["bbox"] = [-73.0, 41.8675, -71.7452, 42.646]
         self.assertNotEqual(motis_build.osm_cache_key(other), key)
 
     def test_workflow_keeps_osm_downloads_on_https(self) -> None:
