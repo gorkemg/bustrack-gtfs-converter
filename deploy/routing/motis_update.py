@@ -286,8 +286,14 @@ def build_status(
     reboot_required_since: datetime | None,
     updates: dict | None,
     unit: dict | None,
+    build_info: dict | None = None,
 ) -> dict:
-    """The monitoring snapshot. Pure: every input is passed in."""
+    """The monitoring snapshot. Pure: every input is passed in.
+
+    build_info is the active release's build-info.json (optional): it adds the
+    MOTIS version, the agencies in the dataset and the input files to the
+    motis section, so the console can show what the node is routing on."""
+    info = build_info if isinstance(build_info, dict) else {}
     def iso(value: datetime | None) -> str | None:
         return value.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ") if value else None
 
@@ -315,6 +321,9 @@ def build_status(
             "activated_by": state.get("activated_by"),
             "previous_release": state.get("previous_release"),
             "unit": unit,
+            "motis_version": info.get("motis_version"),
+            "agencies": list(info.get("agencies") or []) or None,
+            "inputs": sorted((info.get("inputs") or {}).keys()) or None,
         },
         "updater": {
             "last_check_at": state.get("last_check_at"),
@@ -623,6 +632,17 @@ def read_unit(colour: str | None) -> dict | None:
     return parse_systemctl_show(result.stdout)
 
 
+def read_build_info(paths: Paths, release: str | None) -> dict | None:
+    """build-info.json of the active release, or None (best effort)."""
+    if not release or "/" in release or release.startswith("."):
+        return None
+    try:
+        data = json.loads((paths.releases / release / "data" / "build-info.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
 def cmd_report(args: argparse.Namespace, paths: Paths) -> int:
     """Write the monitoring snapshot. Every probe is best effort: a missing
     value is null, never a failed run."""
@@ -651,6 +671,7 @@ def cmd_report(args: argparse.Namespace, paths: Paths) -> int:
         reboot_required_since=reboot_since,
         updates=read_updates(paths, now),
         unit=read_unit(state.get("active_colour")),
+        build_info=read_build_info(paths, state.get("active_release")),
     )
     paths.public.mkdir(parents=True, exist_ok=True)
     tmp = paths.status_file.with_suffix(".tmp")
