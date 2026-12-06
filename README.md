@@ -133,6 +133,23 @@ The rollback workflow also validates the entered agency ID against `config/agenc
 
 An agency also needs an entry in `config/routing.json` (bounding box, Geofabrik extract, optional GTFS-RT URLs, smoke-test trip) so the routing dataset covers it; a test keeps both files in sync.
 
+### Extra Sources (merged regional feeds)
+An agency may list `extra_sources`: further GTFS feeds (for example Amtrak and CTrail Hartford Line for `pvta`) whose regional trips are merged into the agency's feed before the SQLite import (`scripts/extra_sources.py`). The app still downloads one pack, and MOTIS gets the same merged `{agency}.gtfs.zip`.
+
+```json
+"extra_sources": [
+  {"id": "amtrak", "url": "https://content.amtrak.com/content/gtfs/GTFS.zip",
+   "bbox": [-72.95, 41.98, -72.35, 42.75], "route_types": [2],
+   "route_short_names": {"Vermonter": "VT"}}
+]
+```
+
+- A trip is kept when one of its stops lies in `bbox` (`[min_lon, min_lat, max_lon, max_lat]`) and its route matches the optional `route_types` / `agency_ids` filters. Kept trips stay complete (distant terminals included).
+- All source ids are prefixed with `{id}-` (override with `id_prefix`); fare, zone, level and network references are cleared. Only agency, stops, routes, trips, stop_times, calendar, calendar_dates and shapes are merged, using only columns the primary file already has.
+- Missing short names come from `route_short_names` or the long name's initials; `route_color` / `route_text_color` fill empty colours; `route_sort_order` continues after the primary routes. A source in another time zone is rejected.
+- The release comparison uses a combined ETag over all sources, so a change in any of them rebuilds the pack. A failing source is skipped with a warning unless `"required": true`.
+- `.github/workflows/extra-sources-check.yml` builds such agencies from the live feeds on pull requests and writes a merge report to the job summary; it publishes nothing.
+
 ### Routing Data (MOTIS)
 
 `.github/workflows/motis-data.yml` builds the preprocessed [MOTIS](https://github.com/motis-project/motis) dataset for directions:

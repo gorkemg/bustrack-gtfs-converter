@@ -25,6 +25,11 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import urljoin, urlsplit
 from urllib.request import Request, HTTPRedirectHandler, build_opener
 
+try:  # `python scripts/convert.py` (workflows) and `from scripts import convert` (tests)
+    from extra_sources import ExtraSource, composite_source_metadata, merge_extra_source, parse_extra_sources
+except ModuleNotFoundError:  # pragma: no cover
+    from scripts.extra_sources import ExtraSource, composite_source_metadata, merge_extra_source, parse_extra_sources
+
 
 LOGGER = logging.getLogger("gtfs_converter")
 IMPORT_CHUNK_SIZE = 5000
@@ -413,10 +418,30 @@ def get_staged_release_metadata(agency_id: str) -> dict[str, str] | None:
     return fetch_release_source_metadata_from_github(f"{agency_id}-next")
 
 
+def fetch_combined_source_metadata(gtfs_url: str, extra_sources: list[ExtraSource] | None = None) -> dict[str, str]:
+    """Primary source metadata, folded with every extra source so a change in any of them rebuilds."""
+    primary = fetch_source_metadata(gtfs_url)
+    if not extra_sources:
+        return primary
+    extras: list[tuple[str, dict[str, str] | None]] = []
+    for source in extra_sources:
+        try:
+            extras.append((source.id, fetch_source_metadata(source.url)))
+        except (OSError, ValueError, HTTPError, URLError) as error:
+            if source.required:
+                raise
+            LOGGER.warning("Extra source %s metadata unavailable: %s", source.id, error)
+            extras.append((source.id, None))
+    return composite_source_metadata(primary, extras)
+
+
 def needs_update(
-    agency_id: str, gtfs_url: str, cache_path: Path | None = None
+    agency_id: str,
+    gtfs_url: str,
+    cache_path: Path | None = None,
+    extra_sources: list[ExtraSource] | None = None,
 ) -> tuple[bool, dict[str, str], dict[str, str], str]:
-    upstream_metadata = fetch_source_metadata(gtfs_url)
+    upstream_metadata = fetch_combined_source_metadata(gtfs_url, extra_sources)
 
     # A future-dated feed is staged as {agency}-next until its start date (feed_activation.py). While the
     # upstream still serves that staged feed, there is nothing new to build.
@@ -612,6 +637,22 @@ def download_and_extract_zip(url: str, target_dir: Path) -> None:
                 raise
     except (OSError, URLError, zipfile.BadZipFile, ValueError) as error:
         raise ValueError(f"Failed to download or extract GTFS archive: {error}") from error
+
+
+def merge_extra_sources(input_path: Path, extra_sources: list[ExtraSource]) -> None:
+    """Download each extra source next to the primary feed, merge its regional trips, then delete it."""
+    for source in extra_sources:
+        source_dir = input_path.parent / f".{input_path.name}-extra-{source.id}"
+        try:
+            download_and_extract_zip(source.url, source_dir)
+            merge_extra_source(input_path, source_dir, source)
+        except (OSError, ValueError, csv.Error) as error:
+            if source.required:
+                raise ValueError(f"Required extra source {source.id} failed: {error}") from error
+            LOGGER.warning("Skipping extra source %s: %s", source.id, error)
+        finally:
+            if source_dir.exists() and not source_dir.is_symlink():
+                shutil.rmtree(source_dir)
 
 
 def zip_sqlite_file(sqlite_path: Path) -> Path:
@@ -2232,6 +2273,11 @@ def main() -> int:
         return 1
 
     gtfs_url = args.url or (agency_config or {}).get("url")
+    try:
+        extra_sources = [] if args.url else parse_extra_sources(agency_config or {})
+    except (TypeError, ValueError) as error:
+        LOGGER.error("Invalid extra_sources config: %s", error)
+        return 1
     output_path = resolve_output_path(input_path, args.agency, args.output)
 
     LOGGER.info("Starting GTFS conversion pipeline")
@@ -2253,7 +2299,7 @@ def main() -> int:
         else:
             try:
                 should_update, upstream_metadata, last_release_metadata, decision_reason = needs_update(
-                    args.agency, gtfs_url
+                    args.agency, gtfs_url, extra_sources=extra_sources
                 )
             except (
                 OSError,
@@ -2290,9 +2336,16 @@ def main() -> int:
     if should_download:
         try:
             download_and_extract_zip(gtfs_url, input_path)
+            merge_extra_sources(input_path, extra_sources)
         except ValueError as error:
             LOGGER.error("%s", error)
             return 1
+        if upstream_metadata is None and extra_sources:
+            # Forced builds record the combined metadata too, so the next scheduled run compares like with like.
+            try:
+                upstream_metadata = fetch_combined_source_metadata(gtfs_url, extra_sources)
+            except (OSError, ValueError, HTTPError, URLError) as error:
+                LOGGER.warning("Could not record combined source metadata: %s", error)
 
     if not input_path.exists():
         LOGGER.error("Input path does not exist: %s", input_path)

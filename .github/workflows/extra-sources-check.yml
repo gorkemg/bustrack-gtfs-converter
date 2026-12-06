@@ -1,0 +1,69 @@
+name: Extra sources check
+
+# Builds agencies with `extra_sources` from the live upstream feeds and reports what the merge adds.
+# Read-only: it publishes nothing and never touches releases.
+
+on:
+  pull_request:
+    paths:
+      - config/agencies.json
+      - scripts/convert.py
+      - scripts/extra_sources.py
+      - .github/workflows/extra-sources-check.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
+
+jobs:
+  merge-report:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.11'
+      - name: Build agencies with extra sources
+        run: |
+          set -euo pipefail
+          agencies=$(python3 -c 'import json, pathlib; print(" ".join(e["id"] for e in json.loads(pathlib.Path("config/agencies.json").read_text(encoding="utf-8")) if e.get("extra_sources")))')
+          for agency in $agencies; do
+            python3 scripts/convert.py --agency "$agency" --force-update --cleanup-extracted
+            python3 - "$agency" <<'PY' | tee -a "$GITHUB_STEP_SUMMARY"
+          import os, sqlite3, sys
+          agency = sys.argv[1]
+          db = sqlite3.connect(f"data/{agency}.sqlite")
+          q = lambda sql: db.execute(sql).fetchall()
+          print(f"## {agency}\n")
+          print(f"- sqlite: {os.path.getsize(f'data/{agency}.sqlite') / 1e6:.1f} MB, zip: {os.path.getsize(f'data/{agency}.sqlite.zip') / 1e6:.1f} MB")
+          window = dict(q("SELECT key, value FROM app_metadata WHERE key LIKE 'feed_%'"))
+          print(f"- feed window: {window}")
+          print("\n| agency | routes | trips | stop_times |\n|---|---|---|---|")
+          for row in q("""SELECT r.agency_id, COUNT(DISTINCT r.route_id), COUNT(DISTINCT t.trip_id), COUNT(st.trip_id)
+                           FROM routes r LEFT JOIN trips t USING(route_id) LEFT JOIN stop_times st ON st.trip_id = t.trip_id
+                           GROUP BY r.agency_id ORDER BY r.agency_id"""):
+              print("| " + " | ".join(str(v) for v in row) + " |")
+          print("\n| route_id | short | long | type | color | trips |\n|---|---|---|---|---|---|")
+          for row in q("""SELECT r.route_id, r.route_short_name, r.route_long_name, r.route_type, r.route_color, COUNT(t.trip_id)
+                           FROM routes r LEFT JOIN trips t USING(route_id) WHERE r.route_type != 3
+                           GROUP BY r.route_id ORDER BY r.route_sort_order"""):
+              print("| " + " | ".join(str(v) for v in row) + " |")
+          print("\n| regional rail stop | name | departures |\n|---|---|---|")
+          for row in q("""SELECT s.stop_id, s.stop_name, COUNT(*) FROM stops s JOIN stop_times st USING(stop_id)
+                           JOIN trips t ON t.trip_id = st.trip_id JOIN routes r ON r.route_id = t.route_id
+                           WHERE r.route_type != 3 AND s.stop_lat BETWEEN 41.98 AND 42.75 AND s.stop_lon BETWEEN -72.95 AND -72.35
+                           GROUP BY s.stop_id ORDER BY 3 DESC"""):
+              print("| " + " | ".join(str(v) for v in row) + " |")
+          print("\n| headsign | trips |\n|---|---|")
+          for row in q("""SELECT t.trip_headsign, COUNT(*) FROM trips t JOIN routes r USING(route_id)
+                           WHERE r.route_type != 3 GROUP BY 1 ORDER BY 2 DESC LIMIT 25"""):
+              print("| " + " | ".join(str(v) for v in row) + " |")
+          print()
+          PY
+          done
