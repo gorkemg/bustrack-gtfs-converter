@@ -81,3 +81,9 @@ jobs:
           print()
           PY
           done
+      - name: Upload merged packs for app testing
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: merged-packs
+          path: data/*.sqlite.zip
+          retention-days: 7
