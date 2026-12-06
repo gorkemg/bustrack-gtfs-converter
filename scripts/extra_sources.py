@@ -17,6 +17,8 @@ Rules (pure functions, no network):
 - Routes without a short name get one (configured `route_short_names` by long name, else the
   initials of the long name); empty colours get the configured defaults; `route_sort_order` is
   placed after every primary route when the primary feed uses it.
+- Shapes are simplified with Douglas-Peucker (`shape_tolerance_m`, default 10 m), because rail
+  feeds ship survey-grade shapes that would grow the pack by megabytes.
 - A source whose agency time zone differs from the primary feed is rejected, because GTFS
   requires one time zone per feed.
 """
@@ -25,6 +27,7 @@ from __future__ import annotations
 
 import csv
 import logging
+import math
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -71,6 +74,7 @@ class ExtraSource:
     route_short_names: dict[str, str] = field(default_factory=dict)
     route_color: str = ""
     route_text_color: str = ""
+    shape_tolerance_m: float = 10.0
 
     @property
     def prefix(self) -> str:
@@ -116,6 +120,7 @@ def parse_extra_sources(agency_config: dict) -> list[ExtraSource]:
                 route_short_names={str(k): str(v) for k, v in (raw.get("route_short_names") or {}).items()},
                 route_color=str(raw.get("route_color", "")).strip().lstrip("#").upper(),
                 route_text_color=str(raw.get("route_text_color", "")).strip().lstrip("#").upper(),
+                shape_tolerance_m=float(raw.get("shape_tolerance_m", 10.0)),
             )
         )
     return sources
@@ -297,9 +302,61 @@ def select_source_tables(source_dir: Path, source: ExtraSource, primary_timezone
         selected["calendar_dates"] = (columns, [row for row in rows if row.get("service_id", "") in kept_service_ids])
     if tables["shapes"] is not None and kept_shape_ids:
         columns, rows = tables["shapes"]
-        selected["shapes"] = (columns, [row for row in rows if row.get("shape_id", "") in kept_shape_ids])
+        kept_points = [row for row in rows if row.get("shape_id", "") in kept_shape_ids]
+        selected["shapes"] = (columns, simplify_shapes(kept_points, source.shape_tolerance_m))
 
     return {name: (columns, [_rewrite(row, source.prefix) for row in rows]) for name, (columns, rows) in selected.items()}
+
+
+def _douglas_peucker(points: list[tuple[float, float]], tolerance_m: float) -> list[int]:
+    """Indices of the points kept by Douglas-Peucker on a local equirectangular projection."""
+    if len(points) < 3:
+        return list(range(len(points)))
+    lat0 = math.radians(sum(lat for lat, _ in points) / len(points))
+    xy = [(math.radians(lon) * math.cos(lat0) * 6371000.0, math.radians(lat) * 6371000.0) for lat, lon in points]
+    keep = {0, len(points) - 1}
+    stack = [(0, len(points) - 1)]
+    while stack:
+        start, end = stack.pop()
+        (x1, y1), (x2, y2) = xy[start], xy[end]
+        dx, dy = x2 - x1, y2 - y1
+        length = math.hypot(dx, dy)
+        worst, worst_index = 0.0, -1
+        for index in range(start + 1, end):
+            px, py = xy[index]
+            if length == 0:
+                distance = math.hypot(px - x1, py - y1)
+            else:
+                distance = abs(dy * px - dx * py + x2 * y1 - y2 * x1) / length
+            if distance > worst:
+                worst, worst_index = distance, index
+        if worst_index >= 0 and worst > tolerance_m:
+            keep.add(worst_index)
+            stack.append((start, worst_index))
+            stack.append((worst_index, end))
+    return sorted(keep)
+
+
+def simplify_shapes(rows: list[dict[str, str]], tolerance_m: float) -> list[dict[str, str]]:
+    """Drop shape points that deviate less than `tolerance_m` from the simplified line.
+
+    Rail feeds often ship survey-grade shapes (hundreds of thousands of points) that would grow the
+    pack by megabytes without changing what a map shows. 0 keeps every point.
+    """
+    if tolerance_m <= 0:
+        return rows
+    by_shape: dict[str, list[dict[str, str]]] = {}
+    for row in rows:
+        by_shape.setdefault(row.get("shape_id", ""), []).append(row)
+    simplified: list[dict[str, str]] = []
+    for shape_rows in by_shape.values():
+        shape_rows.sort(key=lambda row: float(row.get("shape_pt_sequence") or 0))
+        coordinates = [(_float(row.get("shape_pt_lat", "")), _float(row.get("shape_pt_lon", ""))) for row in shape_rows]
+        if any(lat is None or lon is None for lat, lon in coordinates):
+            simplified.extend(shape_rows)
+            continue
+        simplified.extend(shape_rows[index] for index in _douglas_peucker(coordinates, tolerance_m))
+    return simplified
 
 
 def _with_column(columns: list[str], column: str) -> list[str]:

@@ -232,6 +232,25 @@ class MergeTests(unittest.TestCase):
         self.assertGreater(tables, 0)
 
 
+class SimplifyShapesTests(unittest.TestCase):
+    def test_straight_points_collapse_and_corners_stay(self) -> None:
+        # 101 points on a straight line north, then a 90 degree turn east.
+        rows = [{"shape_id": "s", "shape_pt_lat": f"{42 + i * 0.0001:.6f}", "shape_pt_lon": "-72.5", "shape_pt_sequence": str(i)} for i in range(101)]
+        rows += [{"shape_id": "s", "shape_pt_lat": "42.010000", "shape_pt_lon": f"{-72.5 + i * 0.0001:.6f}", "shape_pt_sequence": str(100 + i)} for i in range(1, 51)]
+        kept = extra_sources.simplify_shapes(list(reversed(rows)), 10.0)
+        self.assertEqual([row["shape_pt_sequence"] for row in kept], ["0", "100", "150"])
+        self.assertEqual(len(extra_sources.simplify_shapes(rows, 0)), len(rows))
+
+    def test_wiggle_above_tolerance_is_kept(self) -> None:
+        rows = [
+            {"shape_id": "s", "shape_pt_lat": "42.0", "shape_pt_lon": "-72.5", "shape_pt_sequence": "1"},
+            {"shape_id": "s", "shape_pt_lat": "42.005", "shape_pt_lon": "-72.4995", "shape_pt_sequence": "2"},  # ~41 m off
+            {"shape_id": "s", "shape_pt_lat": "42.01", "shape_pt_lon": "-72.5", "shape_pt_sequence": "3"},
+        ]
+        self.assertEqual(len(extra_sources.simplify_shapes(rows, 10.0)), 3)
+        self.assertEqual(len(extra_sources.simplify_shapes(rows, 100.0)), 2)
+
+
 class CompositeMetadataTests(unittest.TestCase):
     def test_any_source_change_changes_the_etag(self) -> None:
         primary = {"source_last_modified": "Tue, 01 Dec 2026 00:00:00 GMT", "source_etag": "p1"}
