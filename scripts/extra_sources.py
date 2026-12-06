@@ -17,6 +17,8 @@ Rules (pure functions, no network):
 - Routes without a short name get one (configured `route_short_names` by long name, else the
   initials of the long name); empty colours get the configured defaults; `route_sort_order` is
   placed after every primary route when the primary feed uses it.
+- Times are zero padded (`5:50:00` -> `05:50:00`) because apps compare them as text, and
+  all-caps stop names are title-cased (`SPRINGFIELD` -> `Springfield`).
 - Shapes are simplified with Douglas-Peucker (`shape_tolerance_m`, default 10 m), because rail
   feeds ship survey-grade shapes that would grow the pack by megabytes.
 - A source whose agency time zone differs from the primary feed is rejected, because GTFS
@@ -363,8 +365,31 @@ def _with_column(columns: list[str], column: str) -> list[str]:
     return columns if column in columns else columns + [column]
 
 
+TIME_COLUMNS = ("arrival_time", "departure_time")
+
+
+def _canonical_time(value: str) -> str:
+    """`5:50:00` -> `05:50:00`. Clients compare and sort GTFS times as text, so hours must be padded."""
+    parts = value.split(":")
+    if len(parts) == 3 and all(part.isdigit() for part in parts):
+        return f"{int(parts[0]):02d}:{parts[1]}:{parts[2]}"
+    return value
+
+
+def _display_name(value: str) -> str:
+    """`SPRINGFIELD` -> `Springfield`; mixed-case names stay as published."""
+    if value and value.upper() == value and any(char.isalpha() for char in value):
+        return " ".join(word.capitalize() if word.isalpha() and len(word) > 2 else word for word in value.split(" "))
+    return value
+
+
 def _rewrite(row: dict[str, str], prefix: str) -> dict[str, str]:
     rewritten = dict(row)
+    for column in TIME_COLUMNS:
+        if rewritten.get(column):
+            rewritten[column] = _canonical_time(rewritten[column])
+    if rewritten.get("stop_name"):
+        rewritten["stop_name"] = _display_name(rewritten["stop_name"])
     for column, rule in COLUMN_RULES.items():
         value = rewritten.get(column)
         if not value:

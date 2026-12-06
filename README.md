@@ -146,7 +146,7 @@ An agency may list `extra_sources`: further GTFS feeds (for example Amtrak and C
 
 - A trip is kept when one of its stops lies in `bbox` (`[min_lon, min_lat, max_lon, max_lat]`) and its route matches the optional `route_types` / `agency_ids` filters. Kept trips stay complete (distant terminals included).
 - All source ids are prefixed with `{id}-` (override with `id_prefix`); fare, zone, level and network references are cleared. Only agency, stops, routes, trips, stop_times, calendar, calendar_dates and shapes are merged, using only columns the primary file already has.
-- Missing short names come from `route_short_names` or the long name's initials; `route_color` / `route_text_color` fill empty colours; `route_sort_order` continues after the primary routes. Shapes are simplified with Douglas-Peucker (`shape_tolerance_m`, default 10 m). A source in another time zone is rejected.
+- Missing short names come from `route_short_names` or the long name's initials; `route_color` / `route_text_color` fill empty colours; `route_sort_order` continues after the primary routes. Times are zero padded and all-caps stop names title-cased. Shapes are simplified with Douglas-Peucker (`shape_tolerance_m`, default 10 m). A source in another time zone is rejected.
 - The release comparison uses a combined ETag over all sources, so a change in any of them rebuilds the pack. A failing source is skipped with a warning unless `"required": true`.
 - `.github/workflows/extra-sources-check.yml` builds such agencies from the live feeds on pull requests and writes a merge report to the job summary; it publishes nothing.
 

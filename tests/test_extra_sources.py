@@ -67,7 +67,7 @@ def make_amtrak(folder: Path, timezone: str = "America/New_York") -> None:
     ])
     write(folder, "stops", [
         ["stop_id", "stop_name", "stop_lat", "stop_lon", "zone_id", "parent_station", "stop_timezone"],
-        ["SPG", "Springfield", "42.1060", "-72.5930", "Z1", "", ""],
+        ["SPG", "SPRINGFIELD UNION STA", "42.1060", "-72.5930", "Z1", "", ""],
         ["NHV", "New Haven", "41.2980", "-72.9260", "", "", ""],
         ["BOS", "Boston", "42.3520", "-71.0550", "", "", ""],
         ["WAS", "Washington", "38.8970", "-77.0060", "", "", ""],
@@ -89,7 +89,7 @@ def make_amtrak(folder: Path, timezone: str = "America/New_York") -> None:
     ])
     write(folder, "stop_times", [
         ["trip_id", "arrival_time", "departure_time", "stop_id", "stop_sequence"],
-        ["55", "09:00:00", "09:05:00", "SPG", "1"],
+        ["55", "9:00:00", "9:05:00", "SPG", "1"],
         ["55", "10:30:00", "10:31:00", "NHV", "2"],
         ["55", "16:00:00", "16:00:00", "WAS", "3"],
         ["460", "07:00:00", "07:00:00", "NHV", "1"],
@@ -168,11 +168,15 @@ class MergeTests(unittest.TestCase):
         stop_times = [row for row in read(self.primary, "stop_times") if row["trip_id"] == "amtrak-55"]
         self.assertEqual([row["stop_id"] for row in stop_times], ["amtrak-SPG", "amtrak-NHV", "amtrak-WAS"])
         self.assertEqual({row["timepoint"] for row in stop_times}, {""})
+        self.assertEqual(stop_times[0]["arrival_time"], "09:00:00")  # zero padded for text comparison
+        self.assertEqual(stop_times[0]["departure_time"], "09:05:00")
 
         stops = {row["stop_id"]: row for row in read(self.primary, "stops")}
         self.assertEqual(set(stops), {"1", "amtrak-SPG", "amtrak-NHV", "amtrak-WAS"})
         self.assertEqual(stops["1"]["stop_name"], "Haigis Mall")  # clashing source id stays separate
         self.assertEqual(stops["amtrak-SPG"]["zone_id"], "")
+        self.assertEqual(stops["amtrak-SPG"]["stop_name"], "Springfield Union Sta")
+        self.assertEqual(stops["amtrak-NHV"]["stop_name"], "New Haven")
 
         self.assertEqual({row["service_id"] for row in read(self.primary, "calendar")}, {"WK", "amtrak-D1"})
         self.assertEqual({row["shape_id"] for row in read(self.primary, "shapes")}, {"s1", "amtrak-sh50"})
