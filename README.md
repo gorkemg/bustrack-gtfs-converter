@@ -134,7 +134,11 @@ The rollback workflow also validates the entered agency ID against `config/agenc
 An agency also needs an entry in `config/routing.json` (bounding box, Geofabrik extract, optional GTFS-RT URLs, smoke-test trip) so the routing dataset covers it; a test keeps both files in sync.
 
 ### Extra Sources (merged regional feeds)
-An agency may list `extra_sources`: further GTFS feeds (for example Amtrak and CTrail Hartford Line for `pvta`) whose regional trips are merged into the agency's feed before the SQLite import (`scripts/extra_sources.py`). The app still downloads one pack, and MOTIS gets the same merged `{agency}.gtfs.zip`.
+An agency may list `extra_sources`: further GTFS feeds (for example Amtrak and CTrail Hartford Line for `pvta`) whose regional trips are merged into a **variant** build (`scripts/extra_sources.py`). The primary `{agency}.sqlite.zip` / `{agency}.gtfs.zip` stay exactly the upstream feed, so older apps, the backend and MOTIS are unaffected.
+
+- The variant (`"variant": {"name": "rail", "requires": ["rail"]}`) is written as `{agency}.{name}.sqlite.zip` + `{agency}.{name}.gtfs.zip`, with `app_metadata.variant_requires` (e.g. `rail`).
+- It is published only through `feeds.json`: each feed may carry `variants: [{"requires": ["rail"], "assets": {"sqlite": …, "gtfs": …}}]`. Apps that do not know the key ignore it (2026.1.4 decodes with `Codable`); an app that supports every capability in `requires` downloads the variant, otherwise `assets`. The feed id and service window are shared.
+- Staged `-next` releases carry the variant files so the promotion lists them again; the fixed release assets never include variants.
 
 ```json
 "extra_sources": [

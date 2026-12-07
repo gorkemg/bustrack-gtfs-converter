@@ -1,5 +1,6 @@
 """Validate the generated release asset before any release is modified."""
 import argparse
+import re
 from datetime import datetime
 import uuid
 import sqlite3
@@ -25,14 +26,22 @@ def copy_bounded(source, destination, expected_size: int) -> None:
         raise ValueError("Decompressed database size does not match archive metadata")
 
 
+VARIANT_NAME = re.compile(r"[a-z0-9][a-z0-9-]*")
+
+
 def validate_release(archive_path: Path, agency: str) -> None:
-    if archive_path.name != f"{agency}.sqlite.zip" or archive_path.is_symlink() or not archive_path.is_file():
+    """Validate `{agency}.sqlite.zip` or a variant build `{agency}.{variant}.sqlite.zip` (extra_sources)."""
+    variant = archive_path.name.removeprefix(f"{agency}.").removesuffix(".sqlite.zip") if archive_path.name != f"{agency}.sqlite.zip" else ""
+    if variant and (not archive_path.name.startswith(f"{agency}.") or not archive_path.name.endswith(".sqlite.zip") or not VARIANT_NAME.fullmatch(variant)):
+        raise ValueError("Unexpected archive name or file type")
+    stem = f"{agency}.{variant}" if variant else agency
+    if archive_path.is_symlink() or not archive_path.is_file():
         raise ValueError("Unexpected archive name or file type")
     if not 0 < archive_path.stat().st_size <= MAX_DATABASE_SIZE:
         raise ValueError("Invalid archive size")
     with zipfile.ZipFile(archive_path) as archive:
         entries = archive.infolist()
-        if len(entries) != 1 or entries[0].filename != f"{agency}.sqlite":
+        if len(entries) != 1 or entries[0].filename != f"{stem}.sqlite":
             raise ValueError("Archive must contain exactly the expected SQLite file")
         entry = entries[0]
         mode = entry.external_attr >> 16
@@ -53,6 +62,8 @@ def validate_release(archive_path: Path, agency: str) -> None:
                 required_metadata = {"build_timestamp", "build_id", "agency_id", "git_commit_sha", "workflow_run_id", "feed_start_date", "feed_end_date", "gtfs_source_filename", "schema_version"}
                 if not required_metadata.issubset(metadata) or not metadata["gtfs_source_filename"]:
                     raise ValueError("Missing required release metadata")
+                if bool(variant) != bool(metadata.get("variant_requires")):
+                    raise ValueError("Variant builds, and only they, must declare variant_requires")
                 try:
                     timestamp = datetime.fromisoformat(metadata["build_timestamp"])
                     uuid.UUID(metadata["build_id"])

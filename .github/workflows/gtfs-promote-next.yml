@@ -59,6 +59,8 @@ jobs:
             work="promote/${agency}"
             rm -rf "$work" && mkdir -p "$work/next" "$work/current"
             gh release download "$next" --repo "$REPO" --pattern "${agency}.sqlite.zip" --pattern "${agency}.gtfs.zip" --dir "$work/next"
+            # Variant builds (extra_sources) are optional; feeds_manifest.py lists them when present.
+            gh release download "$next" --repo "$REPO" --pattern "${agency}.*.sqlite.zip" --pattern "${agency}.*.gtfs.zip" --dir "$work/next" 2>/dev/null || true
             python scripts/feed_activation.py due --candidate "$work/next/${agency}.sqlite.zip" | tee "$work/due"
             if ! grep -qx 'due=true' "$work/due"; then
               echo "${agency}: staged feed not due yet ($(grep feed_start "$work/due"))." >> "$GITHUB_STEP_SUMMARY"

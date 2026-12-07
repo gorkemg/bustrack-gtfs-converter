@@ -46,6 +46,26 @@ class ReleaseValidationTests(unittest.TestCase):
         copy_bounded(BytesIO(b'123'), destination, 3)
         self.assertEqual(destination.getvalue(), b'123')
 
+    def test_variant_archive_needs_its_name_and_capabilities(self):
+        variant = self.root / 'pvta.rail.sqlite.zip'
+        with zipfile.ZipFile(variant, 'w') as archive:
+            archive.writestr('pvta.rail.sqlite', self.database.read_bytes())
+        with self.assertRaises(ValueError):  # no variant_requires yet
+            validate_release(variant, 'pvta')
+        with sqlite3.connect(self.database) as db:
+            db.execute("INSERT INTO app_metadata VALUES ('variant_requires', 'rail')")
+        with zipfile.ZipFile(variant, 'w') as archive:
+            archive.writestr('pvta.rail.sqlite', self.database.read_bytes())
+        validate_release(variant, 'pvta')
+        self.make_archive()
+        with self.assertRaises(ValueError):  # the primary pack must not claim capabilities
+            validate_release(self.archive, 'pvta')
+        for name in ('pvta.Rail.sqlite.zip', 'uta.rail.sqlite.zip', 'pvta..sqlite.zip'):
+            bad = self.root / name
+            bad.write_bytes(variant.read_bytes())
+            with self.subTest(name=name), self.assertRaises(ValueError):
+                validate_release(bad, 'pvta')
+
     def test_valid_archive(self):
         self.make_archive()
         validate_release(self.archive, 'pvta')

@@ -26,9 +26,9 @@ from urllib.parse import urljoin, urlsplit
 from urllib.request import Request, HTTPRedirectHandler, build_opener
 
 try:  # `python scripts/convert.py` (workflows) and `from scripts import convert` (tests)
-    from extra_sources import ExtraSource, composite_source_metadata, merge_extra_source, parse_extra_sources
+    from extra_sources import ExtraSource, composite_source_metadata, merge_extra_source, parse_extra_sources, parse_variant
 except ModuleNotFoundError:  # pragma: no cover
-    from scripts.extra_sources import ExtraSource, composite_source_metadata, merge_extra_source, parse_extra_sources
+    from scripts.extra_sources import ExtraSource, composite_source_metadata, merge_extra_source, parse_extra_sources, parse_variant
 
 
 LOGGER = logging.getLogger("gtfs_converter")
@@ -1273,6 +1273,7 @@ def create_app_metadata(
     input_path: Path,
     agency_id: str,
     schema_version: str = "1.2",
+    extra_rows: list[tuple[str, str]] | None = None,
 ) -> None:
     feed_start_date, feed_end_date = extract_feed_date_range(input_path)
     metadata_rows = [
@@ -1289,6 +1290,7 @@ def create_app_metadata(
         ("gtfs_source_filename", input_path.name),
         ("schema_version", schema_version),
     ]
+    metadata_rows.extend(extra_rows or [])
 
     with connection:
         connection.execute("DROP TABLE IF EXISTS app_metadata")
@@ -2333,10 +2335,23 @@ def main() -> int:
             LOGGER.info("Local GTFS folder is missing or empty after release-check failure. Forcing download.")
         should_download = True
 
+    try:
+        variant = parse_variant(agency_config or {}) if extra_sources else None
+    except (TypeError, ValueError) as error:
+        LOGGER.error("Invalid variant config: %s", error)
+        return 1
+    variant_input_path = input_path.parent / f"{input_path.name}-{variant['name']}" if variant else None
+
     if should_download:
         try:
             download_and_extract_zip(gtfs_url, input_path)
-            merge_extra_sources(input_path, extra_sources)
+            if variant_input_path is not None:
+                # The primary pack stays exactly the upstream feed (older apps, backend, routing); the variant
+                # pack adds the extra sources and is only offered through feeds.json to apps that support it.
+                if variant_input_path.exists():
+                    shutil.rmtree(variant_input_path)
+                shutil.copytree(input_path, variant_input_path)
+                merge_extra_sources(variant_input_path, extra_sources)
         except ValueError as error:
             LOGGER.error("%s", error)
             return 1
@@ -2355,71 +2370,21 @@ def main() -> int:
         LOGGER.error("Input path is not a directory: %s", input_path)
         return 1
 
-    try:
-        gtfs_files = discover_gtfs_files(input_path)
-    except FileNotFoundError as error:
-        LOGGER.error("%s", error)
+    agency_label = args.agency or input_path.name
+    result = build_outputs(input_path, output_path, agency_label)
+    if result is None:
         return 1
+    validated_tables, total_rows, zip_path = result
 
-    LOGGER.info("Discovered %d GTFS files", len(gtfs_files))
-    LOGGER.debug("GTFS files: %s", [path.name for path in gtfs_files])
-
-    try:
-        connection = connect_sqlite(output_path)
-    except sqlite3.Error as error:
-        LOGGER.error("Failed to connect to SQLite database %s: %s", output_path, error)
-        return 1
-
-    try:
-        create_gtfs_tables(connection, gtfs_files)
-    except (OSError, ValueError, sqlite3.Error) as error:
-        LOGGER.error("Failed to create GTFS tables: %s", error)
-        connection.close()
-        return 1
-
-    try:
-        import_gtfs_data(connection, gtfs_files)
-    except (OSError, ValueError, sqlite3.Error) as error:
-        LOGGER.error("Failed to import GTFS data: %s", error)
-        connection.close()
-        return 1
-
-    try:
-        enrich_route_realtime_ids(connection, args.agency or input_path.name)
-    except (OSError, ValueError, sqlite3.Error) as error:
-        LOGGER.error("Failed to enrich route realtime IDs: %s", error)
-        connection.close()
-        return 1
-
-    try:
-        create_app_metadata(connection, input_path, args.agency or input_path.name)
-    except sqlite3.Error as error:
-        LOGGER.error("Failed to create app_metadata: %s", error)
-        connection.close()
-        return 1
-
-    try:
-        create_recommended_indexes(connection, gtfs_files)
-    except (OSError, ValueError, sqlite3.Error) as error:
-        LOGGER.error("Failed to create recommended indexes: %s", error)
-        connection.close()
-        return 1
-
-    try:
-        build_canonical_routes(connection)
-    except (ValueError, sqlite3.Error) as error:
-        LOGGER.error("Failed to build canonical routes: %s", error)
-        connection.close()
-        return 1
-
-    try:
-        build_canonical_stop_counterparts(connection)
-    except (ValueError, sqlite3.Error) as error:
-        LOGGER.error("Failed to build stop counterparts: %s", error)
-        connection.close()
-        return 1
-
-    connection.close()
+    if variant_input_path is not None and variant_input_path.is_dir():
+        variant_output_path = output_path.with_name(f"{output_path.stem}.{variant['name']}{output_path.suffix}")
+        if build_outputs(
+            variant_input_path,
+            variant_output_path,
+            agency_label,
+            extra_metadata=[("variant_requires", ",".join(variant["requires"]))],
+        ) is None:
+            return 1
 
     if args.agency and upstream_metadata is not None:
         try:
@@ -2427,27 +2392,6 @@ def main() -> int:
         except (OSError, ValueError, json.JSONDecodeError) as error:
             LOGGER.error("Failed to update release cache: %s", error)
             return 1
-
-    try:
-        validated_tables, total_rows = validate_database(output_path, input_path)
-    except (FileNotFoundError, OSError, ValueError, sqlite3.Error, SystemExit) as error:
-        if isinstance(error, SystemExit):
-            raise
-        LOGGER.error("Database validation failed: %s", error)
-        return 1
-
-    try:
-        zip_path = zip_sqlite_file(output_path)
-    except (OSError, ValueError, zipfile.BadZipFile) as error:
-        LOGGER.error("Failed to create SQLite archive: %s", error)
-        return 1
-
-    gtfs_zip_path = output_path.with_suffix(".gtfs.zip")
-    try:
-        write_normalized_gtfs_zip(gtfs_files, gtfs_zip_path)
-    except (OSError, ValueError, zipfile.BadZipFile) as error:
-        LOGGER.error("Failed to create normalized GTFS archive: %s", error)
-        return 1
 
     if args.agency:
         release_notes_path = output_path.with_suffix(".release-notes.md")
@@ -2466,23 +2410,86 @@ def main() -> int:
     if should_download and args.cleanup_extracted:
         try:
             cleanup_extracted_folder(input_path)
+            if variant_input_path is not None:
+                cleanup_extracted_folder(variant_input_path)
         except OSError as error:
             LOGGER.error("Failed to clean up extracted GTFS folder: %s", error)
             return 1
 
-    LOGGER.info(
-        "SQLite schema, data, metadata, and indexes initialized successfully: %s",
-        output_path,
-    )
     LOGGER.info("SQLite archive is available at: %s", zip_path)
-    LOGGER.info(
-        "Successfully validated %d tables and %d total rows.",
-        validated_tables,
-        total_rows,
-    )
     if args.status_file:
         args.status_file.write_text("generated\n", encoding="utf-8")
     return 0
+
+
+def build_outputs(
+    input_path: Path,
+    output_path: Path,
+    agency_label: str,
+    extra_metadata: list[tuple[str, str]] | None = None,
+) -> tuple[int, int, Path] | None:
+    """Convert one GTFS folder into `{output}.sqlite(.zip)` and the normalized `{output}.gtfs.zip`.
+
+    Returns (validated tables, total rows, SQLite archive path), or None after logging the failure.
+    """
+    try:
+        gtfs_files = discover_gtfs_files(input_path)
+    except FileNotFoundError as error:
+        LOGGER.error("%s", error)
+        return None
+
+    LOGGER.info("Discovered %d GTFS files in %s", len(gtfs_files), input_path)
+    LOGGER.debug("GTFS files: %s", [path.name for path in gtfs_files])
+
+    try:
+        connection = connect_sqlite(output_path)
+    except sqlite3.Error as error:
+        LOGGER.error("Failed to connect to SQLite database %s: %s", output_path, error)
+        return None
+
+    steps = (
+        ("create GTFS tables", lambda: create_gtfs_tables(connection, gtfs_files), (OSError, ValueError, sqlite3.Error)),
+        ("import GTFS data", lambda: import_gtfs_data(connection, gtfs_files), (OSError, ValueError, sqlite3.Error)),
+        ("enrich route realtime IDs", lambda: enrich_route_realtime_ids(connection, agency_label), (OSError, ValueError, sqlite3.Error)),
+        ("create app_metadata", lambda: create_app_metadata(connection, input_path, agency_label, extra_rows=extra_metadata), (sqlite3.Error,)),
+        ("create recommended indexes", lambda: create_recommended_indexes(connection, gtfs_files), (OSError, ValueError, sqlite3.Error)),
+        ("build canonical routes", lambda: build_canonical_routes(connection), (ValueError, sqlite3.Error)),
+        ("build stop counterparts", lambda: build_canonical_stop_counterparts(connection), (ValueError, sqlite3.Error)),
+    )
+    for label, step, handled in steps:
+        try:
+            step()
+        except handled as error:
+            LOGGER.error("Failed to %s: %s", label, error)
+            connection.close()
+            return None
+    connection.close()
+
+    try:
+        validated_tables, total_rows = validate_database(output_path, input_path)
+    except (FileNotFoundError, OSError, ValueError, sqlite3.Error) as error:
+        LOGGER.error("Database validation failed: %s", error)
+        return None
+
+    try:
+        zip_path = zip_sqlite_file(output_path)
+    except (OSError, ValueError, zipfile.BadZipFile) as error:
+        LOGGER.error("Failed to create SQLite archive: %s", error)
+        return None
+
+    try:
+        write_normalized_gtfs_zip(gtfs_files, output_path.with_suffix(".gtfs.zip"))
+    except (OSError, ValueError, zipfile.BadZipFile) as error:
+        LOGGER.error("Failed to create normalized GTFS archive: %s", error)
+        return None
+
+    LOGGER.info(
+        "SQLite schema, data, metadata, and indexes initialized successfully: %s (%d tables, %d rows)",
+        output_path,
+        validated_tables,
+        total_rows,
+    )
+    return validated_tables, total_rows, zip_path
 
 
 if __name__ == "__main__":

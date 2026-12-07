@@ -57,6 +57,73 @@ def build_feed(tmp: Path, start: str, end: str, gtfs_text: str = "v1") -> tuple[
     return sqlite_zip, gtfs_zip
 
 
+def add_variant(sqlite_zip: Path, gtfs_zip: Path, name: str = "rail", requires: str = "rail") -> tuple[Path, Path]:
+    """Copy a built feed as `{agency}.{name}.*.zip` with app_metadata.variant_requires and one extra stop."""
+    tmp = sqlite_zip.parent
+    stem = sqlite_zip.name.removesuffix(".sqlite.zip")
+    db = tmp / f"{stem}.{name}.sqlite"
+    with zipfile.ZipFile(sqlite_zip) as archive:
+        db.write_bytes(archive.read(f"{stem}.sqlite"))
+    connection = sqlite3.connect(db)
+    connection.execute("INSERT INTO app_metadata VALUES ('variant_requires', ?)", (requires,))
+    connection.commit()
+    connection.close()
+    variant_sqlite = tmp / f"{stem}.{name}.sqlite.zip"
+    with zipfile.ZipFile(variant_sqlite, "w") as archive:
+        archive.write(db, f"{stem}.{name}.sqlite")
+    variant_gtfs = tmp / f"{stem}.{name}.gtfs.zip"
+    with zipfile.ZipFile(gtfs_zip) as source, zipfile.ZipFile(variant_gtfs, "w") as archive:
+        for item in source.namelist():
+            archive.writestr(item, source.read(item))
+        archive.writestr("routes.txt", "route_id,route_type\namtrak-90,2\n")
+    return variant_sqlite, variant_gtfs
+
+
+class VariantTests(unittest.TestCase):
+    def test_variant_is_listed_next_to_primary_assets(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            sqlite_zip, gtfs_zip = build_feed(Path(tmp), "20261206", "20270410")
+            self.assertEqual(fm.find_variants(sqlite_zip, gtfs_zip), [])
+            add_variant(sqlite_zip, gtfs_zip)
+            variants = fm.find_variants(sqlite_zip, gtfs_zip)
+            self.assertEqual([requires for requires, _, _ in variants], [["rail"]])
+            entry, uploads = fm.describe("uta", sqlite_zip, gtfs_zip, BASE, variants)
+            plain, _ = fm.describe("uta", sqlite_zip, gtfs_zip, BASE)
+        self.assertEqual(entry["id"], plain["id"])  # the feed id stays the primary GTFS digest
+        self.assertEqual(entry["assets"], plain["assets"])
+        self.assertNotIn("variants", plain)
+        variant = entry["variants"][0]
+        self.assertEqual(variant["requires"], ["rail"])
+        self.assertEqual(variant["assets"]["sqlite"]["schema_version"], "1.2")
+        self.assertNotEqual(variant["assets"]["sqlite"]["sha256"], entry["assets"]["sqlite"]["sha256"])
+        self.assertEqual(len(uploads), 4)
+        for asset in (*entry["assets"].values(), *variant["assets"].values()):
+            self.assertRegex(asset["name"], fm.asset_pattern("uta"))
+
+    def test_variant_without_capabilities_or_gtfs_is_rejected(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            sqlite_zip, gtfs_zip = build_feed(Path(tmp), "20261206", "20270410")
+            _, variant_gtfs = add_variant(sqlite_zip, gtfs_zip, requires="")
+            with self.assertRaises(ValueError):
+                fm.find_variants(sqlite_zip, gtfs_zip)
+        with tempfile.TemporaryDirectory() as tmp:
+            sqlite_zip, gtfs_zip = build_feed(Path(tmp), "20261206", "20270410")
+            _, variant_gtfs = add_variant(sqlite_zip, gtfs_zip)
+            variant_gtfs.unlink()
+            with self.assertRaises(ValueError):
+                fm.find_variants(sqlite_zip, gtfs_zip)
+
+    def test_prune_keeps_variant_assets(self):
+        variant_feed = {**DEC, "variants": [{"requires": ["rail"], "assets": {
+            "sqlite": {"name": "uta-20261206-aaaaaaaa.sqlite.zip"}, "gtfs": {"name": "uta-20261206-bbbbbbbb.gtfs.zip"}}}]}
+        manifest = fm.apply(fm.empty_manifest("uta", "America/Denver"), variant_feed, "current", NOW)
+        names = ["uta-20261206-aaaaaaaa.sqlite.zip", "uta-20261206-bbbbbbbb.gtfs.zip", "uta-20261206-cccccccc.sqlite.zip",
+                 f"{DEC['id']}.sqlite.zip", f"{DEC['id']}.gtfs.zip"]
+        self.assertEqual(fm.prune(manifest, names), ["uta-20261206-cccccccc.sqlite.zip"])
+        promoted = fm.apply(manifest, APR, "current", NOW)
+        self.assertEqual(promoted["feeds"][0]["variants"], variant_feed["variants"])  # previous keeps its variant
+
+
 class ApplyTests(unittest.TestCase):
     def test_first_publish_starts_the_manifest(self):
         manifest = fm.apply(fm.empty_manifest("uta", "America/Denver"), AUG, "current", NOW)
@@ -245,6 +312,15 @@ class PublishScriptTests(unittest.TestCase):
         for entry in self.manifest()["feeds"]:
             for asset in entry["assets"].values():
                 self.assertTrue((self.releases / "uta" / asset["name"]).is_file(), asset["name"])
+
+    def test_publish_uploads_variant_files_and_lists_them(self):
+        add_variant(*self.dec)
+        self.script("current", str(self.dec[0]), str(self.dec[1]))
+        current = self.manifest()["feeds"][-1]
+        self.assertEqual(current["variants"][0]["requires"], ["rail"])
+        for asset in (*current["assets"].values(), *current["variants"][0]["assets"].values()):
+            self.assertTrue((self.releases / "uta" / asset["name"]).is_file(), asset["name"])
+        self.assertFalse((self.releases / "uta" / "uta.rail.sqlite.zip").exists())  # fixed assets are untouched
 
     def test_stage_bootstraps_current_then_promotion_and_rollback(self):
         self.script("next", str(self.dec[0]), str(self.dec[1]))

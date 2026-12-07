@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import csv
+import sqlite3
 import tempfile
 import unittest
 from pathlib import Path
@@ -30,6 +31,7 @@ def make_primary(folder: Path) -> None:
     write(folder, "stops", [
         ["stop_id", "stop_name", "stop_lat", "stop_lon", "zone_id", "parent_station"],
         ["1", "Haigis Mall", "42.3866", "-72.5263", "", ""],
+        ["2", "North Amherst", "42.4100", "-72.5300", "", ""],
     ])
     write(folder, "routes", [
         ["route_id", "route_short_name", "route_long_name", "route_type", "route_color", "network_id", "route_sort_order", "agency_id"],
@@ -43,6 +45,7 @@ def make_primary(folder: Path) -> None:
     write(folder, "stop_times", [
         ["trip_id", "arrival_time", "departure_time", "stop_id", "stop_sequence", "timepoint"],
         ["t1", "08:00:00", "08:00:00", "1", "1", "1"],
+        ["t1", "08:10:00", "08:10:00", "2", "2", "1"],
     ])
     write(folder, "calendar", [
         ["service_id", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday", "start_date", "end_date"],
@@ -172,7 +175,7 @@ class MergeTests(unittest.TestCase):
         self.assertEqual(stop_times[0]["departure_time"], "09:05:00")
 
         stops = {row["stop_id"]: row for row in read(self.primary, "stops")}
-        self.assertEqual(set(stops), {"1", "amtrak-SPG", "amtrak-NHV", "amtrak-WAS"})
+        self.assertEqual(set(stops), {"1", "2", "amtrak-SPG", "amtrak-NHV", "amtrak-WAS"})
         self.assertEqual(stops["1"]["stop_name"], "Haigis Mall")  # clashing source id stays separate
         self.assertEqual(stops["amtrak-SPG"]["zone_id"], "")
         self.assertEqual(stops["amtrak-SPG"]["stop_name"], "Springfield Union Sta")
@@ -253,6 +256,54 @@ class SimplifyShapesTests(unittest.TestCase):
         ]
         self.assertEqual(len(extra_sources.simplify_shapes(rows, 10.0)), 3)
         self.assertEqual(len(extra_sources.simplify_shapes(rows, 100.0)), 2)
+
+
+class VariantBuildTests(unittest.TestCase):
+    def test_primary_pack_stays_plain_and_variant_gets_the_rail(self) -> None:
+        config = [{
+            "id": "pvta",
+            "url": "https://pvta.example/gtfs.zip",
+            "variant": {"name": "rail", "requires": ["rail"]},
+            "extra_sources": [{"id": "amtrak", "url": "https://amtrak.example/GTFS.zip", "bbox": list(REGION), "route_types": [2]}],
+        }]
+
+        def fake_download(url: str, target: Path) -> None:
+            target.mkdir(parents=True, exist_ok=True)
+            (make_amtrak if "amtrak" in url else make_primary)(target)
+
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            argv = ["convert.py", "--agency", "pvta", "--force-update", "--cleanup-extracted"]
+            with patch("sys.argv", argv), \
+                    patch("scripts.convert.get_repo_root", return_value=root), \
+                    patch("scripts.convert.load_agencies_config", return_value=config), \
+                    patch("scripts.convert.download_and_extract_zip", side_effect=fake_download), \
+                    patch("scripts.convert.fetch_combined_source_metadata", return_value={"source_etag": "primary=p;amtrak=a", "source_last_modified": ""}), \
+                    patch("scripts.convert.build_provider_route_rt_id_records", return_value=[]):
+                self.assertEqual(convert.main(), 0)
+
+            data = root / "data"
+            self.assertEqual(
+                sorted(path.name for path in data.iterdir()),
+                ["pvta.gtfs.zip", "pvta.rail.gtfs.zip", "pvta.rail.sqlite", "pvta.rail.sqlite.zip",
+                 "pvta.release-notes.md", "pvta.sqlite", "pvta.sqlite.zip", "release_cache.json"],
+            )
+
+            def query(name: str, sql: str):
+                connection = sqlite3.connect(data / name)
+                try:
+                    return connection.execute(sql).fetchall()
+                finally:
+                    connection.close()
+
+            self.assertEqual(query("pvta.sqlite", "SELECT COUNT(*) FROM routes WHERE route_type = 2"), [(0,)])
+            self.assertEqual(query("pvta.rail.sqlite", "SELECT COUNT(*) FROM routes WHERE route_type = 2"), [(2,)])
+            self.assertEqual(query("pvta.sqlite", "SELECT value FROM app_metadata WHERE key = 'variant_requires'"), [])
+            self.assertEqual(query("pvta.rail.sqlite", "SELECT value FROM app_metadata WHERE key = 'variant_requires'"), [("rail",)])
+            self.assertEqual(
+                query("pvta.rail.sqlite", "SELECT value FROM app_metadata WHERE key = 'agency_id'"), [("pvta",)]
+            )
+            self.assertIn("primary=p;amtrak=a", (data / "pvta.release-notes.md").read_text())
 
 
 class CompositeMetadataTests(unittest.TestCase):

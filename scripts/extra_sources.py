@@ -128,6 +128,25 @@ def parse_extra_sources(agency_config: dict) -> list[ExtraSource]:
     return sources
 
 
+def parse_variant(agency_config: dict) -> dict:
+    """Name and capabilities of the pack that includes the extra sources.
+
+    The primary `{agency}.sqlite.zip` never contains extra sources. The merged build is written as
+    `{agency}.{name}.sqlite.zip` and listed in feeds.json under `variants` with `requires`, so only apps that
+    declare every required capability download it.
+    """
+    raw = agency_config.get("variant") or {}
+    if not isinstance(raw, dict):
+        raise ValueError("variant must be an object")
+    name = str(raw.get("name", "extended")).strip()
+    if not name or not name.replace("-", "").isalnum() or name != name.lower():
+        raise ValueError(f"Invalid variant name: {name!r}")
+    requires = raw.get("requires") or [name]
+    if not isinstance(requires, list) or not all(isinstance(item, str) and item.strip() for item in requires):
+        raise ValueError("variant.requires must be a list of capability names")
+    return {"name": name, "requires": sorted({item.strip() for item in requires})}
+
+
 def composite_source_metadata(
     primary: dict[str, str], extras: list[tuple[str, dict[str, str] | None]]
 ) -> dict[str, str]:
