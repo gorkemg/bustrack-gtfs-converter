@@ -182,6 +182,10 @@ Index:
 
 - `canonical_stop_counterparts (stop_id)` — lookup of all counterpart rows for a stop page
 
+## Merged extra sources
+
+A variant build of an agency (`{agency}.{variant}.sqlite.zip`, offered only via `feeds.json` `variants`, marked by `app_metadata.variant_requires`) contains trips from merged `extra_sources` (see README, for example Amtrak and CTrail Hartford Line rail in `pvta`). Their ids are prefixed (`amtrak-…`, `ctrail-…`), their routes carry their own `agency_id` and usually `route_type = 2`, and they have no realtime feed (`route_rt_id` equals the prefixed `route_id`). `app_metadata.agency_id`, `feed_start_date` and `feed_end_date` always describe the primary feed. The primary `{agency}.sqlite.zip` never contains extra sources. Clients that list or style routes should group by `route_type` / `agency_id` rather than assume every route is a bus of the primary agency.
+
 ## Why agency artifacts differ
 
 Agency-specific SQLite differences are expected, not an error condition.

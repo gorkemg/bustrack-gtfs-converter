@@ -1,7 +1,44 @@
 [
   {
-    "id": "pvta", 
-    "url": "https://www.pvta.com/g_trans/google_transit.zip"
+    "id": "pvta",
+    "url": "https://www.pvta.com/g_trans/google_transit.zip",
+    "variant": {
+      "name": "rail",
+      "requires": [
+        "rail"
+      ]
+    },
+    "extra_sources": [
+      {
+        "id": "amtrak",
+        "url": "https://content.amtrak.com/content/gtfs/GTFS.zip",
+        "bbox": [
+          -72.95,
+          41.98,
+          -72.35,
+          42.75
+        ],
+        "route_types": [
+          2
+        ],
+        "route_short_names": {
+          "Vermonter": "VT"
+        }
+      },
+      {
+        "id": "ctrail",
+        "url": "https://ctrides.com/hlgtfs.zip",
+        "bbox": [
+          -72.95,
+          41.98,
+          -72.35,
+          42.75
+        ],
+        "route_types": [
+          2
+        ]
+      }
+    ]
   },
   {
     "id": "uta",

@@ -18,6 +18,11 @@ gtfs-sync-release.yml, see feed_activation.py). Rules, applied by `apply`:
 - staging a next replaces the previous next;
 - rollback makes previous current again and keeps next.
 
+Variants: a feed may carry `variants: [{requires: [...], assets: {sqlite, gtfs}}]`, builds of the same feed with
+extra sources merged (for example `rail` for Amtrak + CTrail in pvta). `publish` picks them up from files next to
+the primary ones (`{agency}.{name}.sqlite.zip`, `{agency}.{name}.gtfs.zip`). Apps that do not know the key keep
+using `assets`; an app takes the variant whose `requires` it fully supports, otherwise `assets`.
+
 Publishing order in the workflows: upload the new files, then replace feeds.json, then delete files the manifest no
 longer lists (`prune`). So the manifest never points at a missing file.
 """
@@ -97,10 +102,45 @@ def read_feed_version(gtfs_zip: Path) -> str:
     return ""
 
 
-def describe(agency: str, sqlite_zip: Path, gtfs_zip: Path, base_url: str) -> tuple[dict, list[tuple[Path, str]]]:
-    """Return the manifest entry for a built feed and the (source, content-addressed name) pairs to upload."""
-    window = read_feed_window(sqlite_zip)
-    valid_from = f"{window.start:%Y%m%d}"
+def read_sqlite_metadata(sqlite_zip: Path, key: str) -> str:
+    """One app_metadata value of the release database (empty when absent)."""
+    with tempfile.TemporaryDirectory() as tmp, zipfile.ZipFile(sqlite_zip) as archive:
+        names = [name for name in archive.namelist() if name.endswith((".sqlite", ".db"))]
+        if len(names) != 1:
+            raise ValueError(f"{sqlite_zip} must contain exactly one SQLite database, found {names}")
+        target = Path(tmp) / "feed.sqlite"
+        target.write_bytes(archive.read(names[0]))
+        connection = sqlite3.connect(f"file:{target}?mode=ro", uri=True)
+        try:
+            row = connection.execute("SELECT value FROM app_metadata WHERE key = ?", (key,)).fetchone()
+        finally:
+            connection.close()
+    return str(row[0]) if row and row[0] is not None else ""
+
+
+def find_variants(sqlite_zip: Path, gtfs_zip: Path) -> list[tuple[list[str], Path, Path]]:
+    """Variant builds next to a feed: `{agency}.{name}.sqlite.zip` + `{agency}.{name}.gtfs.zip`.
+
+    A variant is the same feed with extra sources merged (scripts/extra_sources.py). Its capabilities come from
+    app_metadata.variant_requires, so the files describe themselves wherever a workflow downloads them.
+    """
+    stem = sqlite_zip.name.removesuffix(".sqlite.zip")
+    variants: list[tuple[list[str], Path, Path]] = []
+    for candidate in sorted(sqlite_zip.parent.glob(f"{stem}.*.sqlite.zip")):
+        name = candidate.name.removeprefix(f"{stem}.").removesuffix(".sqlite.zip")
+        if not re.fullmatch(r"[a-z0-9][a-z0-9-]*", name):
+            continue
+        variant_gtfs = gtfs_zip.parent / f"{stem}.{name}.gtfs.zip"
+        requires = [item for item in read_sqlite_metadata(candidate, "variant_requires").split(",") if item]
+        if not variant_gtfs.is_file() or not requires:
+            raise ValueError(f"variant {candidate.name} needs {variant_gtfs.name} and app_metadata.variant_requires")
+        variants.append((sorted(requires), candidate, variant_gtfs))
+    return variants
+
+
+def describe_assets(
+    agency: str, valid_from: str, sqlite_zip: Path, gtfs_zip: Path, base_url: str
+) -> tuple[dict, list[tuple[Path, str]], dict[str, str]]:
     assets: dict[str, dict] = {}
     uploads: list[tuple[Path, str]] = []
     digests: dict[str, str] = {}
@@ -113,6 +153,24 @@ def describe(agency: str, sqlite_zip: Path, gtfs_zip: Path, base_url: str) -> tu
     schema = read_sqlite_schema(sqlite_zip)
     if schema:
         assets["sqlite"]["schema_version"] = schema
+    return assets, uploads, digests
+
+
+def describe(
+    agency: str,
+    sqlite_zip: Path,
+    gtfs_zip: Path,
+    base_url: str,
+    variants: list[tuple[list[str], Path, Path]] | None = None,
+) -> tuple[dict, list[tuple[Path, str]]]:
+    """Return the manifest entry for a built feed and the (source, content-addressed name) pairs to upload.
+
+    `variants` (requires, sqlite, gtfs) become `feeds[].variants`: older apps ignore the key and keep using
+    `assets`; an app picks the variant whose `requires` it fully supports. The feed id stays the primary GTFS digest.
+    """
+    window = read_feed_window(sqlite_zip)
+    valid_from = f"{window.start:%Y%m%d}"
+    assets, uploads, digests = describe_assets(agency, valid_from, sqlite_zip, gtfs_zip, base_url)
     entry = {
         "id": f"{agency}-{valid_from}-{digests['gtfs'][:8]}",
         "valid_from": window.start.isoformat(),
@@ -120,6 +178,15 @@ def describe(agency: str, sqlite_zip: Path, gtfs_zip: Path, base_url: str) -> tu
         "feed_version": read_feed_version(gtfs_zip),
         "assets": assets,
     }
+    if variants:
+        entry["variants"] = []
+        for requires, variant_sqlite, variant_gtfs in variants:
+            variant_window = read_feed_window(variant_sqlite)
+            if (variant_window.start, variant_window.end) != (window.start, window.end):
+                raise ValueError(f"variant {variant_sqlite.name} has another service window than {sqlite_zip.name}")
+            variant_assets, variant_uploads, _ = describe_assets(agency, valid_from, variant_sqlite, variant_gtfs, base_url)
+            entry["variants"].append({"requires": requires, "assets": variant_assets})
+            uploads.extend(variant_uploads)
     return entry, uploads
 
 
@@ -166,7 +233,12 @@ def rollback(manifest: dict, now: datetime) -> dict:
 
 
 def referenced_names(manifest: dict) -> set[str]:
-    return {asset["name"] for feed in manifest.get("feeds", []) for asset in feed.get("assets", {}).values()}
+    names = set()
+    for feed in manifest.get("feeds", []):
+        names.update(asset["name"] for asset in feed.get("assets", {}).values())
+        for variant in feed.get("variants", []):
+            names.update(asset["name"] for asset in variant.get("assets", {}).values())
+    return names
 
 
 def prune(manifest: dict, release_assets: list[str]) -> list[str]:
@@ -219,7 +291,9 @@ def main(argv: list[str] | None = None) -> int:
         window = read_feed_window(args.sqlite)
         manifest = load_manifest(args.manifest, args.agency, window.timezone)
         manifest["timezone"] = window.timezone
-        entry, uploads = describe(args.agency, args.sqlite, args.gtfs, args.base_url.rstrip("/"))
+        entry, uploads = describe(
+            args.agency, args.sqlite, args.gtfs, args.base_url.rstrip("/"), find_variants(args.sqlite, args.gtfs)
+        )
         updated = apply(manifest, entry, args.channel, now)
         args.out_dir.mkdir(parents=True, exist_ok=True)
         for source, name in uploads:

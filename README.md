@@ -133,6 +133,27 @@ The rollback workflow also validates the entered agency ID against `config/agenc
 
 An agency also needs an entry in `config/routing.json` (bounding box, Geofabrik extract, optional GTFS-RT URLs, smoke-test trip) so the routing dataset covers it; a test keeps both files in sync.
 
+### Extra Sources (merged regional feeds)
+An agency may list `extra_sources`: further GTFS feeds (for example Amtrak and CTrail Hartford Line for `pvta`) whose regional trips are merged into a **variant** build (`scripts/extra_sources.py`). The primary `{agency}.sqlite.zip` / `{agency}.gtfs.zip` stay exactly the upstream feed, so older apps, the backend and MOTIS are unaffected.
+
+- The variant (`"variant": {"name": "rail", "requires": ["rail"]}`) is written as `{agency}.{name}.sqlite.zip` + `{agency}.{name}.gtfs.zip`, with `app_metadata.variant_requires` (e.g. `rail`).
+- It is published only through `feeds.json`: each feed may carry `variants: [{"requires": ["rail"], "assets": {"sqlite": …, "gtfs": …}}]`. Apps that do not know the key ignore it (2026.1.4 decodes with `Codable`); an app that supports every capability in `requires` downloads the variant, otherwise `assets`. The feed id and service window are shared.
+- Staged `-next` releases carry the variant files so the promotion lists them again; the fixed release assets never include variants.
+
+```json
+"extra_sources": [
+  {"id": "amtrak", "url": "https://content.amtrak.com/content/gtfs/GTFS.zip",
+   "bbox": [-72.95, 41.98, -72.35, 42.75], "route_types": [2],
+   "route_short_names": {"Vermonter": "VT"}}
+]
+```
+
+- A trip is kept when one of its stops lies in `bbox` (`[min_lon, min_lat, max_lon, max_lat]`) and its route matches the optional `route_types` / `agency_ids` filters. Kept trips stay complete (distant terminals included).
+- All source ids are prefixed with `{id}-` (override with `id_prefix`); fare, zone, level and network references are cleared. Only agency, stops, routes, trips, stop_times, calendar, calendar_dates and shapes are merged, using only columns the primary file already has.
+- Missing short names come from `route_short_names` or the long name's initials; `route_color` / `route_text_color` fill empty colours; `route_sort_order` continues after the primary routes. Times are zero padded and all-caps stop names title-cased. Shapes are simplified with Douglas-Peucker (`shape_tolerance_m`, default 10 m). A source in another time zone is rejected.
+- The release comparison uses a combined ETag over all sources, so a change in any of them rebuilds the pack. A failing source is skipped with a warning unless `"required": true`.
+- `.github/workflows/extra-sources-check.yml` builds such agencies from the live feeds on pull requests and writes a merge report to the job summary; it publishes nothing.
+
 ### Routing Data (MOTIS)
 
 `.github/workflows/motis-data.yml` builds the preprocessed [MOTIS](https://github.com/motis-project/motis) dataset for directions:
