@@ -38,7 +38,14 @@
           2
         ]
       }
-    ]
+    ],
+    "transfers": {
+      "family_pattern": "^(.*\\d)(E|NS)$",
+      "exclude_routes": [
+        "T\\d+",
+        "UMG"
+      ]
+    }
   },
   {
     "id": "uta",

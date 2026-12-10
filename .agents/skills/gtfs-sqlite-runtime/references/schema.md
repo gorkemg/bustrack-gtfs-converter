@@ -63,7 +63,7 @@ All values are physically stored as `TEXT`, but their semantic meaning differs:
 | `feed_start_date` | Effective service period start | GTFS date string `YYYYMMDD` | `20260501` |
 | `feed_end_date` | Effective service period end | GTFS date string `YYYYMMDD` | `20261231` |
 | `gtfs_source_filename` | Local extracted folder name used as source | String | `pvta` |
-| `schema_version` | App-facing schema contract version | String | `1.3` |
+| `schema_version` | App-facing schema contract version | String | `1.4` |
 
 Notes:
 
@@ -191,6 +191,59 @@ Index:
 
 - `canonical_stop_counterparts (stop_id)` — lookup of all counterpart rows for a stop page
 
+### Transfer tables (schema_version >= 1.4)
+
+Built by `scripts/stop_transfers.py` after the canonical tables. All three tables always exist; a feed without trips leaves them empty.
+
+```sql
+CREATE TABLE stop_lines (
+  stop_id TEXT, route_id TEXT, direction_id INTEGER,
+  departures_per_week INTEGER,   -- boardable departures in the reference week
+  service_days INTEGER,          -- bit 0 = Monday ... bit 6 = Sunday of that week
+  first_departure_secs INTEGER,  -- service-day seconds, like stop_times.departure_secs
+  last_departure_secs INTEGER,
+  PRIMARY KEY (stop_id, route_id, direction_id)
+) WITHOUT ROWID;
+
+CREATE TABLE stop_transfers (
+  from_stop_id TEXT, to_stop_id TEXT,
+  distance_m INTEGER,            -- haversine
+  walk_m INTEGER, walk_secs INTEGER,
+  walk_source TEXT,              -- estimate (distance x 1.3 at 1.2 m/s); later osr
+  match_type TEXT,               -- parent_station | nearby | rail_hub | gtfs_transfer
+  min_transfer_secs INTEGER,     -- transfers.txt type 2 only
+  PRIMARY KEY (from_stop_id, to_stop_id)
+) WITHOUT ROWID;
+
+CREATE TABLE canonical_route_transfers (
+  route_id TEXT, direction_id INTEGER, stop_id TEXT,
+  transfer_route_id TEXT,
+  via_stop_id TEXT,              -- = stop_id for a same-stop transfer
+  walk_secs INTEGER,             -- 0 for a same-stop transfer
+  role TEXT,                     -- best | along | rare
+  sort_key INTEGER,              -- 0.. per stop: rail first, then walk, then natural name
+  PRIMARY KEY (route_id, direction_id, stop_id, transfer_route_id)
+) WITHOUT ROWID;
+```
+
+Semantics:
+
+- The reference week is the busiest of the first Monday-to-Sunday weeks from `feed_start_date`, so a holiday or semester break does not define a line's normal service.
+- `stop_lines` has a row for every line that calls at a stop, also one that only terminates there (`departures_per_week = 0`). A trip's last stop and `pickup_type = 1` calls never count as departures.
+- `stop_transfers` is symmetric for geometric matches and excludes the stop itself. `rail_hub` pairs are 150 to 400 m apart with rail on at least one side (route types 0, 1, 2, 5, 7, 12 and the extended rail/tram ranges).
+- `canonical_route_transfers` lists, per canonical stop, every other line a rider can board at that stop or a `stop_transfers` neighbour, via the neighbour with the shortest walk. It leaves out the route's own family (same `route_short_name`, or `family_pattern` variants such as `B43E` for `B43`), `exclude_routes` matches and lines without departures there. Roles: `best` = highlight here (shortest walk within a run of consecutive stops where the line is reachable, earliest on ties); `along` = reachable, but better at another stop of the run; `rare` = fewer than `min_departures_per_week`.
+- Directions and headsigns of a transfer line at the via stop come from `stop_lines` joined with `canonical_routes.direction_label`.
+
+```sql
+-- badges for the route line sheet
+SELECT t.stop_id, t.role, t.walk_secs, t.via_stop_id,
+       r.route_short_name, r.route_color, r.route_text_color, r.route_type
+FROM canonical_route_transfers t
+JOIN routes r ON r.route_id = t.transfer_route_id
+WHERE t.route_id = ? AND t.direction_id = ?
+ORDER BY t.stop_id, t.sort_key;
+```
+
 ## Merged extra sources
 
 A variant build of an agency (`{agency}.{variant}.sqlite.zip`, offered only via `feeds.json` `variants`, marked by `app_metadata.variant_requires`) contains trips from merged `extra_sources` (see README, for example Amtrak and CTrail Hartford Line rail in `pvta`). Their ids are prefixed (`amtrak-…`, `ctrail-…`), their routes carry their own `agency_id` and usually `route_type = 2`, and they have no realtime feed (`route_rt_id` equals the prefixed `route_id`). `app_metadata.agency_id`, `feed_start_date` and `feed_end_date` always describe the primary feed. The primary `{agency}.sqlite.zip` never contains extra sources. Clients that list or style routes should group by `route_type` / `agency_id` rather than assume every route is a bus of the primary agency.
@@ -248,6 +301,7 @@ After building the DB, the converter validates:
 - `stops`, `trips`, and `stop_times` are not empty
 - `canonical_routes` exists and is not empty
 - `canonical_stop_counterparts` exists (may be empty for loop-only feeds)
+- `stop_lines`, `stop_transfers` and `canonical_route_transfers` exist; `validate_release.py` additionally rejects 1.4 packs with an empty `stop_lines`, self pairs, distances over 500 m outside stations, unknown stops or routes, or a route listed as its own transfer
 - `app_metadata` exists and is populated by the build flow
 
 ## Good inspection queries

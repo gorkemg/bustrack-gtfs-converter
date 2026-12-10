@@ -27,8 +27,10 @@ from urllib.request import Request, HTTPRedirectHandler, build_opener
 
 try:  # `python scripts/convert.py` (workflows) and `from scripts import convert` (tests)
     from extra_sources import ExtraSource, composite_source_metadata, merge_extra_source, parse_extra_sources, parse_variant
+    from stop_transfers import TransferConfig, build_stop_transfers, parse_transfer_config
 except ModuleNotFoundError:  # pragma: no cover
     from scripts.extra_sources import ExtraSource, composite_source_metadata, merge_extra_source, parse_extra_sources, parse_variant
+    from scripts.stop_transfers import TransferConfig, build_stop_transfers, parse_transfer_config
 
 
 LOGGER = logging.getLogger("gtfs_converter")
@@ -684,8 +686,11 @@ def normalize_gtfs_time(value: str) -> str:
     return f"{int(hours):02d}:{minutes}:{seconds}"
 
 
-SCHEMA_VERSION = "1.3"
+SCHEMA_VERSION = "1.4"
 
+# schema_version >= 1.4: derived transfer tables stop_lines, stop_transfers and
+# canonical_route_transfers (scripts/stop_transfers.py); tables only, nothing
+# existing changes.
 # schema_version >= 1.3: integer twins of the GTFS time columns, so clients
 # compare and sort numbers instead of text. The text columns stay unchanged
 # for older clients; adding columns is backward compatible because every
@@ -878,7 +883,7 @@ def validate_database(sqlite_path: Path, csv_folder: Path) -> tuple[int, int]:
         # canonical_routes must be populated for any real feed. The
         # counterpart table only has to exist: a feed consisting solely of
         # one-directional loop routes legitimately yields zero counterparts.
-        for derived_table in ("canonical_routes", "canonical_stop_counterparts"):
+        for derived_table in ("canonical_routes", "canonical_stop_counterparts", *TRANSFER_TABLES):
             if not table_exists(connection, derived_table):
                 LOGGER.error(
                     "Sanity check failed: %s table is missing", derived_table
@@ -2291,6 +2296,21 @@ def build_canonical_stop_counterparts(connection: sqlite3.Connection) -> None:
     )
 
 
+TRANSFER_TABLES = ("stop_lines", "stop_transfers", "canonical_route_transfers")
+
+
+def build_transfer_tables(connection: sqlite3.Connection, config: TransferConfig) -> None:
+    """Schema 1.4 transfer tables; see scripts/stop_transfers.py for the rules."""
+    counts = build_stop_transfers(connection, config)
+    LOGGER.info(
+        "Created transfer tables (reference week from %s): %d stop lines, %d stop transfers, %d route transfers",
+        counts["reference_week"],
+        counts["stop_lines"],
+        counts["stop_transfers"],
+        counts["canonical_route_transfers"],
+    )
+
+
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description="Convert a GTFS directory into an optimized SQLite database."
@@ -2435,6 +2455,11 @@ def main() -> int:
         LOGGER.error("Invalid variant config: %s", error)
         return 1
     variant_input_path = input_path.parent / f"{input_path.name}-{variant['name']}" if variant else None
+    try:
+        transfer_config = parse_transfer_config(agency_config)
+    except (TypeError, ValueError) as error:
+        LOGGER.error("Invalid transfers config: %s", error)
+        return 1
 
     if should_download:
         try:
@@ -2465,7 +2490,7 @@ def main() -> int:
         return 1
 
     agency_label = args.agency or input_path.name
-    result = build_outputs(input_path, output_path, agency_label)
+    result = build_outputs(input_path, output_path, agency_label, transfer_config=transfer_config)
     if result is None:
         return 1
     validated_tables, total_rows, zip_path = result
@@ -2477,6 +2502,7 @@ def main() -> int:
             variant_output_path,
             agency_label,
             extra_metadata=[("variant_requires", ",".join(variant["requires"]))],
+            transfer_config=transfer_config,
         ) is None:
             return 1
 
@@ -2521,6 +2547,7 @@ def build_outputs(
     output_path: Path,
     agency_label: str,
     extra_metadata: list[tuple[str, str]] | None = None,
+    transfer_config: TransferConfig | None = None,
 ) -> tuple[int, int, Path] | None:
     """Convert one GTFS folder into `{output}.sqlite(.zip)` and the normalized `{output}.gtfs.zip`.
 
@@ -2551,6 +2578,10 @@ def build_outputs(
         ("check time-in-seconds columns", lambda: check_time_seconds_columns(connection), (ValueError, sqlite3.Error)),
         ("build canonical routes", lambda: build_canonical_routes(connection), (ValueError, sqlite3.Error)),
         ("build stop counterparts", lambda: build_canonical_stop_counterparts(connection), (ValueError, sqlite3.Error)),
+        ("build stop transfers", lambda: build_transfer_tables(connection, transfer_config or TransferConfig()), (ValueError, sqlite3.Error)),
+        # Index builds and the seconds UPDATE leave half-filled pages; VACUUM
+        # repacks them and shrinks the download by about 1 MB per pack.
+        ("compact database", lambda: connection.execute("VACUUM"), (sqlite3.Error,)),
     )
     for label, step, handled in steps:
         try:

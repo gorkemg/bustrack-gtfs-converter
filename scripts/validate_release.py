@@ -11,7 +11,7 @@ from pathlib import Path
 
 MAX_DATABASE_SIZE = 2 * 1024 * 1024 * 1024
 # Minor versions only add tables or columns; apps check the major version only.
-SUPPORTED_SCHEMA_VERSIONS = {"1.2", "1.3"}
+SUPPORTED_SCHEMA_VERSIONS = {"1.2", "1.3", "1.4"}
 TIME_SECONDS_COLUMNS = (("arrival_time", "arrival_secs"), ("departure_time", "departure_secs"))
 
 
@@ -88,6 +88,7 @@ def validate_release(archive_path: Path, agency: str) -> None:
 
                 validate_canonical(connection)
                 validate_time_seconds(connection, metadata["schema_version"])
+                validate_transfers(connection, metadata["schema_version"])
 
 
 def validate_time_seconds(connection: sqlite3.Connection, schema_version: str) -> None:
@@ -105,6 +106,42 @@ def validate_time_seconds(connection: sqlite3.Connection, schema_version: str) -
         ).fetchone()[0]
         if bad:
             raise ValueError(f"{bad} stop_times rows have {text_column} but no {seconds_column}")
+
+
+TRANSFER_TABLES = ("stop_lines", "stop_transfers", "canonical_route_transfers")
+TRANSFER_ROLES = {"best", "along", "rare"}
+TRANSFER_MATCH_TYPES = {"parent_station", "nearby", "rail_hub", "gtfs_transfer"}
+
+
+def validate_transfers(connection: sqlite3.Connection, schema_version: str) -> None:
+    """Schema 1.4: transfer tables exist and reference real stops and routes."""
+    tables = {row[0] for row in connection.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    if not set(TRANSFER_TABLES) & tables and schema_version in ("1.2", "1.3"):
+        return
+    if not set(TRANSFER_TABLES) <= tables:
+        raise ValueError(f"Schema {schema_version} requires {', '.join(TRANSFER_TABLES)}")
+    if connection.execute("SELECT 1 FROM stop_lines LIMIT 1").fetchone() is None:
+        raise ValueError("stop_lines is empty")
+    checks = {
+        "stop_lines with unknown stop or route": "SELECT COUNT(*) FROM stop_lines l LEFT JOIN stops s ON s.stop_id = l.stop_id "
+        "LEFT JOIN routes r ON r.route_id = l.route_id WHERE s.stop_id IS NULL OR r.route_id IS NULL",
+        "stop_transfers self pairs or bad distances": "SELECT COUNT(*) FROM stop_transfers WHERE from_stop_id = to_stop_id "
+        "OR distance_m < 0 OR walk_secs < 0 OR (match_type <> 'gtfs_transfer' AND match_type <> 'parent_station' AND distance_m > 500)",
+        "stop_transfers with unknown stops": "SELECT COUNT(*) FROM stop_transfers t LEFT JOIN stops a ON a.stop_id = t.from_stop_id "
+        "LEFT JOIN stops b ON b.stop_id = t.to_stop_id WHERE a.stop_id IS NULL OR b.stop_id IS NULL",
+        "route transfers outside canonical stops": "SELECT COUNT(*) FROM canonical_route_transfers t LEFT JOIN canonical_route_stops c "
+        "ON c.route_id = t.route_id AND c.direction_id = t.direction_id AND c.stop_id = t.stop_id WHERE c.stop_id IS NULL",
+        "route transfers to own route or unknown route": "SELECT COUNT(*) FROM canonical_route_transfers t LEFT JOIN routes r "
+        "ON r.route_id = t.transfer_route_id WHERE r.route_id IS NULL OR t.transfer_route_id = t.route_id",
+    }
+    for label, query in checks.items():
+        bad = connection.execute(query).fetchone()[0]
+        if bad:
+            raise ValueError(f"{bad} {label}")
+    roles = {row[0] for row in connection.execute("SELECT DISTINCT role FROM canonical_route_transfers")}
+    matches = {row[0] for row in connection.execute("SELECT DISTINCT match_type FROM stop_transfers")}
+    if not roles <= TRANSFER_ROLES or not matches <= TRANSFER_MATCH_TYPES:
+        raise ValueError("Unknown transfer role or match type")
 
 
 def validate_canonical(connection: sqlite3.Connection) -> None:

@@ -83,7 +83,7 @@ Every generated SQLite database contains an `app_metadata` table. This serves as
 | :--- | :--- |
 | `agency_id` | Unique identifier (e.g., `pvta`, `uta`) to prevent cross-agency data loading. |
 | `build_timestamp` | ISO-8601 timestamp of the conversion process. |
-| `schema_version` | Internal versioning of the database structure. Current version: `1.3` (1.1 canonical route tables, 1.2 opposite-direction stop counterparts, 1.3 integer `arrival_secs`/`departure_secs` in `stop_times`). Minor versions only add tables or columns; apps check the major version. |
+| `schema_version` | Internal versioning of the database structure. Current version: `1.4` (1.1 canonical route tables, 1.2 opposite-direction stop counterparts, 1.3 integer `arrival_secs`/`departure_secs` in `stop_times`, 1.4 transfer tables). Minor versions only add tables or columns; apps check the major version. |
 | `git_commit_sha` | The exact version of the conversion logic used. |
 | `workflow_run_id` | Reference to the GitHub Action run for full traceability. |
 | `feed_start_date` | Commencement date of the GTFS schedule validity. |
@@ -100,6 +100,30 @@ Since `schema_version` `1.1`, every database additionally contains two derived t
 Since `schema_version` `1.2`, the derived table `canonical_stop_counterparts` additionally links each stop to its opposite-direction twin per route ("the stop across the street"). Matching prefers GTFS `parent_station` grouping where present, otherwise pairs the nearest opposite-direction stop within 150 m whose mirrored `progress_ratio` confirms the corresponding line section. Loop routes yield no counterpart rows by design.
 
 ---
+
+## Transfers (schema 1.4)
+
+Since `schema_version` `1.4`, every database contains three derived tables for "where can I switch lines" UI, like the transfer strip in a metro car (`scripts/stop_transfers.py`):
+
+| Table | One row per | Purpose |
+| :--- | :--- | :--- |
+| `stop_lines` | `(stop_id, route_id, direction_id)` | Lines calling at a stop, with boardable departures in a reference week, weekday bitmask and first/last departure. Stop pages, filters. |
+| `stop_transfers` | `(from_stop_id, to_stop_id)` | Other stops within walking distance: same `parent_station`, within `bus_radius_m` (150 m), or within `rail_radius_m` (400 m) when either stop has rail. Walks are estimates (`walk_source = estimate`) until street-graph walks are wired in. |
+| `canonical_route_transfers` | `(route_id, direction_id, stop_id, transfer_route_id)` | Ready-made transfer badges for the route line sheet, with `via_stop_id`, `walk_secs`, `role` (`best`, `along`, `rare`) and `sort_key`. |
+
+`transfers.txt` is barely maintained by PVTA and UTA; it is honoured where present (type 3 removes a pair, type 2 sets `min_transfer_secs`). A line reachable at several consecutive stops of a route is `best` only at the stop with the shortest walk, so a sheet highlights it once instead of at every stop of a shared corridor. The route's own family and helper trips are left out via the optional per-agency `transfers` block in `config/agencies.json`:
+
+```json
+"transfers": {
+  "bus_radius_m": 150,
+  "rail_radius_m": 400,
+  "family_pattern": "^(.*\\d)(E|NS)$",
+  "exclude_routes": ["T\\d+", "UMG"],
+  "min_departures_per_week": 5
+}
+```
+
+The tables are additive: apps that check only the major schema version ignore them. Column semantics: `.agents/skills/gtfs-sqlite-runtime/references/schema.md`.
 
 ## Operations & Maintenance
 
@@ -205,6 +229,7 @@ The pipeline currently validates:
 - row counts between CSV input and SQLite output
 - non-empty `stops`, `trips`, and `stop_times` tables
 - presence of the derived `canonical_routes` (non-empty) and `canonical_stop_counterparts` tables; an empty counterpart table is allowed because loop-only feeds legitimately produce no counterparts
+- presence of the transfer tables (schema 1.4); release validation also checks their references, distances and roles
 - release provenance fields in `app_metadata`
 
 ## Repository Layout
