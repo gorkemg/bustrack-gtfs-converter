@@ -257,6 +257,43 @@ def cmd_smoke(args: argparse.Namespace) -> int:
     return 1 if failures else 0
 
 
+def gtfs_asset_name(manifest: dict, requires: list[str]) -> str | None:
+    """Name of the GTFS asset MOTIS should route on.
+
+    With `gtfs_variant` in routing.json (e.g. ["rail"] for PVTA), routing uses
+    the current feed's variant build, so Directions plans bus + train for every
+    app version while the app SQLite stays plain. None means: use the plain
+    `{agency}.gtfs.zip` (no variant configured, or none published yet).
+    """
+    if not requires:
+        return None
+    wanted = sorted(requires)
+    for feed in manifest.get("feeds", []):
+        if feed.get("channel") != "current":
+            continue
+        for variant in feed.get("variants", []):
+            if sorted(variant.get("requires", [])) == wanted:
+                name = variant.get("assets", {}).get("gtfs", {}).get("name")
+                if name and "/" not in name and name.endswith(".gtfs.zip"):
+                    return name
+    return None
+
+
+def cmd_gtfs_asset(args: argparse.Namespace) -> int:
+    config = load_routing_config(args.routing)
+    agency = next((a for a in config["agencies"] if a["id"] == args.agency), None)
+    if agency is None:
+        print(f"unknown agency {args.agency}", file=sys.stderr)
+        return 1
+    requires = agency.get("gtfs_variant", [])
+    manifest = json.loads(args.feeds.read_text(encoding="utf-8")) if args.feeds.exists() else {}
+    name = gtfs_asset_name(manifest, requires)
+    if requires and name is None:
+        print(f"::warning::{args.agency}: no current {'+'.join(requires)} variant; routing on the plain feed", file=sys.stderr)
+    print(name or "")
+    return 0
+
+
 def cmd_info(args: argparse.Namespace) -> int:
     config = load_routing_config(args.routing)
     inputs = {path.name: path for path in args.inputs}
@@ -280,6 +317,10 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p_smoke.add_argument("--base-url", default="http://127.0.0.1:8080")
     p_smoke.add_argument("--timeout", type=float, default=120)
     p_smoke.set_defaults(func=cmd_smoke)
+    p_asset = sub.add_parser("gtfs-asset", help="print the variant GTFS asset name MOTIS routes on, or nothing")
+    p_asset.add_argument("--agency", required=True)
+    p_asset.add_argument("--feeds", type=Path, required=True)
+    p_asset.set_defaults(func=cmd_gtfs_asset)
     p_info = sub.add_parser("info", help="write build-info.json")
     p_info.add_argument("--out", type=Path, required=True)
     p_info.add_argument("--channel", choices=["production", "beta"], required=True)

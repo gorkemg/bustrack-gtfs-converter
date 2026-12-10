@@ -21,6 +21,30 @@ class MotisBuildTests(unittest.TestCase):
             sorted(agency["id"] for agency in self.config["agencies"]),
         )
 
+    def test_gtfs_asset_picks_the_current_variant_feed(self) -> None:
+        def feed(channel, plain, variant=None):
+            entry = {"channel": channel, "assets": {"gtfs": {"name": plain}}}
+            if variant:
+                entry["variants"] = [{"requires": ["rail"], "assets": {"gtfs": {"name": variant}}}]
+            return entry
+        manifest = {"feeds": [
+            feed("previous", "pvta-a.gtfs.zip", "pvta-a-rail.gtfs.zip"),
+            feed("current", "pvta-b.gtfs.zip", "pvta-b-rail.gtfs.zip"),
+            feed("next", "pvta-c.gtfs.zip", "pvta-c-rail.gtfs.zip"),
+        ]}
+        self.assertEqual(motis_build.gtfs_asset_name(manifest, ["rail"]), "pvta-b-rail.gtfs.zip")
+        self.assertIsNone(motis_build.gtfs_asset_name(manifest, []))
+        self.assertIsNone(motis_build.gtfs_asset_name(manifest, ["ferry"]))
+        self.assertIsNone(motis_build.gtfs_asset_name({"feeds": [feed("current", "pvta-b.gtfs.zip")]}, ["rail"]))
+        unsafe = {"feeds": [feed("current", "x.gtfs.zip", "../evil.gtfs.zip")]}
+        self.assertIsNone(motis_build.gtfs_asset_name(unsafe, ["rail"]))
+
+    def test_repository_routes_pvta_on_the_rail_variant(self) -> None:
+        config = motis_build.load_routing_config(motis_build.ROUTING_CONFIG_PATH)
+        agencies = {agency["id"]: agency for agency in config["agencies"]}
+        self.assertEqual(agencies["pvta"].get("gtfs_variant"), ["rail"])
+        self.assertNotIn("gtfs_variant", agencies["uta"])
+
     def test_validate_rejects_bad_bbox_and_http(self) -> None:
         broken = copy.deepcopy(self.config)
         broken["agencies"][0]["bbox"] = [1, 2, 0, 3]
