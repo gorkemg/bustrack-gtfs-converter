@@ -83,7 +83,7 @@ Every generated SQLite database contains an `app_metadata` table. This serves as
 | :--- | :--- |
 | `agency_id` | Unique identifier (e.g., `pvta`, `uta`) to prevent cross-agency data loading. |
 | `build_timestamp` | ISO-8601 timestamp of the conversion process. |
-| `schema_version` | Internal versioning of the database structure. Current version: `1.2` (adds canonical route tables and opposite-direction stop counterparts). |
+| `schema_version` | Internal versioning of the database structure. Current version: `1.3` (1.1 canonical route tables, 1.2 opposite-direction stop counterparts, 1.3 integer `arrival_secs`/`departure_secs` in `stop_times`). Minor versions only add tables or columns; apps check the major version. |
 | `git_commit_sha` | The exact version of the conversion logic used. |
 | `workflow_run_id` | Reference to the GitHub Action run for full traceability. |
 | `feed_start_date` | Commencement date of the GTFS schedule validity. |

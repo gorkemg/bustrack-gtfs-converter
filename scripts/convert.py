@@ -684,6 +684,95 @@ def normalize_gtfs_time(value: str) -> str:
     return f"{int(hours):02d}:{minutes}:{seconds}"
 
 
+SCHEMA_VERSION = "1.3"
+
+# schema_version >= 1.3: integer twins of the GTFS time columns, so clients
+# compare and sort numbers instead of text. The text columns stay unchanged
+# for older clients; adding columns is backward compatible because every
+# client reads columns by name (feeds already differ in optional columns).
+TIME_SECONDS_COLUMNS = (
+    ("arrival_time", "arrival_secs"),
+    ("departure_time", "departure_secs"),
+)
+
+
+def gtfs_time_seconds(value: str | None) -> int | None:
+    """Seconds since the start of the service day ("noon minus 12h").
+
+    "25:10:00" is 90600: it belongs to the previous service day. Empty or
+    malformed values return None, exactly like the SQL used for the pack.
+    """
+    if value is None:
+        return None
+    match = GTFS_TIME_PATTERN.fullmatch(value.strip())
+    if not match:
+        return None
+    hours, minutes, seconds = (int(part) for part in match.groups())
+    return hours * 3600 + minutes * 60 + seconds
+
+
+def _time_seconds_sql(column: str) -> str:
+    quoted = quote_identifier(column)
+    # Works for padded and unpadded hours, and for hours >= 100.
+    return (
+        f"CASE WHEN {quoted} GLOB '[0-9]*:[0-5][0-9]:[0-5][0-9]' "
+        f"THEN CAST(substr({quoted}, 1, length({quoted}) - 6) AS INTEGER) * 3600 "
+        f"+ CAST(substr({quoted}, -5, 2) AS INTEGER) * 60 "
+        f"+ CAST(substr({quoted}, -2, 2) AS INTEGER) END"
+    )
+
+
+def add_time_seconds_columns(connection: sqlite3.Connection) -> int:
+    """Add arrival_secs/departure_secs to stop_times (schema 1.3).
+
+    Returns the number of added columns. A column whose text twin is missing
+    in this feed is skipped, like the indexes.
+    """
+    if not table_exists(connection, "stop_times"):
+        return 0
+    existing = list_table_columns(connection, "stop_times")
+    added = 0
+    with connection:
+        for text_column, seconds_column in TIME_SECONDS_COLUMNS:
+            if text_column not in existing:
+                continue
+            if seconds_column not in existing:
+                connection.execute(
+                    f"ALTER TABLE stop_times ADD COLUMN {quote_identifier(seconds_column)} INTEGER"
+                )
+            connection.execute(
+                f"UPDATE stop_times SET {quote_identifier(seconds_column)} = {_time_seconds_sql(text_column)}"
+            )
+            added += 1
+        if "stop_id" in existing and "departure_time" in existing:
+            connection.execute(
+                "CREATE INDEX IF NOT EXISTS idx_stop_times_stop_id_departure_secs "
+                "ON stop_times (stop_id, departure_secs)"
+            )
+    LOGGER.info("Added %d time-in-seconds columns to stop_times", added)
+    return added
+
+
+def check_time_seconds_columns(connection: sqlite3.Connection) -> None:
+    """Fail when an integer twin disagrees with its text column.
+
+    Passes on packs without the columns (schema 1.2), so the same check runs
+    before and after the switch.
+    """
+    if not table_exists(connection, "stop_times"):
+        return
+    existing = list_table_columns(connection, "stop_times")
+    for text_column, seconds_column in TIME_SECONDS_COLUMNS:
+        if text_column not in existing or seconds_column not in existing:
+            continue
+        mismatch = connection.execute(
+            f"SELECT {quote_identifier(text_column)}, {quote_identifier(seconds_column)} FROM stop_times "
+            f"WHERE {quote_identifier(seconds_column)} IS NOT ({_time_seconds_sql(text_column)}) LIMIT 1"
+        ).fetchone()
+        if mismatch is not None:
+            raise ValueError(f"{seconds_column} {mismatch[1]!r} does not match {text_column} {mismatch[0]!r}")
+
+
 def normalize_gtfs_row(columns: list[str], row: list[str]) -> tuple[list[str], int]:
     normalized: list[str] = []
     changed = 0
@@ -1277,7 +1366,7 @@ def create_app_metadata(
     connection: sqlite3.Connection,
     input_path: Path,
     agency_id: str,
-    schema_version: str = "1.2",
+    schema_version: str = SCHEMA_VERSION,
     extra_rows: list[tuple[str, str]] | None = None,
 ) -> None:
     feed_start_date, feed_end_date = extract_feed_date_range(input_path)
@@ -2458,6 +2547,8 @@ def build_outputs(
         ("enrich route realtime IDs", lambda: enrich_route_realtime_ids(connection, agency_label), (OSError, ValueError, sqlite3.Error)),
         ("create app_metadata", lambda: create_app_metadata(connection, input_path, agency_label, extra_rows=extra_metadata), (sqlite3.Error,)),
         ("create recommended indexes", lambda: create_recommended_indexes(connection, gtfs_files), (OSError, ValueError, sqlite3.Error)),
+        ("add time-in-seconds columns", lambda: add_time_seconds_columns(connection), (sqlite3.Error,)),
+        ("check time-in-seconds columns", lambda: check_time_seconds_columns(connection), (ValueError, sqlite3.Error)),
         ("build canonical routes", lambda: build_canonical_routes(connection), (ValueError, sqlite3.Error)),
         ("build stop counterparts", lambda: build_canonical_stop_counterparts(connection), (ValueError, sqlite3.Error)),
     )

@@ -104,6 +104,31 @@ class ReleaseValidationTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             validate_release(self.archive, 'pvta')
 
+    def test_schema_1_3_requires_consistent_time_seconds(self):
+        with sqlite3.connect(self.database) as db:
+            db.execute('DROP TABLE stop_times')
+            db.execute('CREATE TABLE stop_times (trip_id TEXT, arrival_time TEXT, departure_time TEXT)')
+            db.execute("INSERT INTO stop_times VALUES ('t', '05:30:00', '05:31:00')")
+        self.make_archive()
+        validate_release(self.archive, 'pvta')  # 1.2 without the columns stays valid
+
+        with sqlite3.connect(self.database) as db:
+            db.execute("UPDATE app_metadata SET value='1.3' WHERE key='schema_version'")
+        self.make_archive()
+        with self.assertRaises(ValueError):  # 1.3 promises the columns
+            validate_release(self.archive, 'pvta')
+
+        with sqlite3.connect(self.database) as db:
+            convert.add_time_seconds_columns(db)
+        self.make_archive()
+        validate_release(self.archive, 'pvta')
+
+        with sqlite3.connect(self.database) as db:
+            db.execute('UPDATE stop_times SET departure_secs = NULL')
+        self.make_archive()
+        with self.assertRaises(ValueError):
+            validate_release(self.archive, 'pvta')
+
     def test_rejects_invalid_canonical_data(self):
         with sqlite3.connect(self.database) as db:
             db.execute("UPDATE canonical_route_stops SET progress_ratio=0.5 WHERE stop_id='b'")
