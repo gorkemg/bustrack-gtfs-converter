@@ -724,7 +724,7 @@ class ConvertTests(unittest.TestCase):
                 connection.close()
 
             self.assertEqual(canonical_route_count, 1)
-            self.assertEqual(schema_version, "1.2")
+            self.assertEqual(schema_version, convert.SCHEMA_VERSION)
             self.assertTrue(counterpart_table_exists)
 
     def test_main_uses_agency_for_local_folder_without_remote_update_check(self) -> None:

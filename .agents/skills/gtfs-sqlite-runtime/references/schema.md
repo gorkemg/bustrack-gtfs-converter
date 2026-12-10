@@ -63,7 +63,7 @@ All values are physically stored as `TEXT`, but their semantic meaning differs:
 | `feed_start_date` | Effective service period start | GTFS date string `YYYYMMDD` | `20260501` |
 | `feed_end_date` | Effective service period end | GTFS date string `YYYYMMDD` | `20261231` |
 | `gtfs_source_filename` | Local extracted folder name used as source | String | `pvta` |
-| `schema_version` | App-facing schema contract version | String | `1.2` |
+| `schema_version` | App-facing schema contract version | String | `1.3` |
 
 Notes:
 
@@ -138,6 +138,15 @@ Indexes:
 
 - `canonical_route_stops (route_id, direction_id, superset_sequence)` — ordered read path for one direction
 - `canonical_route_stops (stop_id)` — reverse lookup from a stop to its canonical positions
+
+### `stop_times.arrival_secs` / `stop_times.departure_secs` (schema_version >= 1.3)
+
+Integer twins of `arrival_time` / `departure_time`: seconds since the start of the service day (GTFS "noon minus 12h"), so `25:10:00` is `90600` and belongs to the previous service day. `NULL` where the text column is empty. Index `idx_stop_times_stop_id_departure_secs (stop_id, departure_secs)`.
+
+- Compare, filter and sort with these columns, never with the text: GTFS allows `5:30:00`, and text order puts it after `10:00:00`. Previous-day rows are `COALESCE(departure_secs, arrival_secs) >= 86400`.
+- The text columns stay unchanged (zero padded since 2026-12-10) for older clients.
+- Backward compatible: clients read columns by name, and optional GTFS columns already vary per feed. Clients built before 1.3 ignore the new columns.
+- Release validation rejects a 1.3 pack where a non-empty time has no seconds value.
 
 ### `canonical_stop_counterparts` (schema_version >= 1.2)
 

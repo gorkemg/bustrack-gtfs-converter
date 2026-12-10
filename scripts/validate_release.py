@@ -10,6 +10,9 @@ import zipfile
 from pathlib import Path
 
 MAX_DATABASE_SIZE = 2 * 1024 * 1024 * 1024
+# Minor versions only add tables or columns; apps check the major version only.
+SUPPORTED_SCHEMA_VERSIONS = {"1.2", "1.3"}
+TIME_SECONDS_COLUMNS = (("arrival_time", "arrival_secs"), ("departure_time", "departure_secs"))
 
 
 def copy_bounded(source, destination, expected_size: int) -> None:
@@ -57,7 +60,7 @@ def validate_release(archive_path: Path, agency: str) -> None:
                 if connection.execute("PRAGMA integrity_check").fetchall() != [("ok",)]:
                     raise ValueError("SQLite integrity check failed")
                 metadata = dict(connection.execute("SELECT key, value FROM app_metadata"))
-                if metadata.get("agency_id") != agency or metadata.get("schema_version") != "1.2":
+                if metadata.get("agency_id") != agency or metadata.get("schema_version") not in SUPPORTED_SCHEMA_VERSIONS:
                     raise ValueError("SQLite agency or schema version does not match")
                 required_metadata = {"build_timestamp", "build_id", "agency_id", "git_commit_sha", "workflow_run_id", "feed_start_date", "feed_end_date", "gtfs_source_filename", "schema_version"}
                 if not required_metadata.issubset(metadata) or not metadata["gtfs_source_filename"]:
@@ -84,6 +87,24 @@ def validate_release(archive_path: Path, agency: str) -> None:
                         raise ValueError(f"SQLite table {table} is empty")
 
                 validate_canonical(connection)
+                validate_time_seconds(connection, metadata["schema_version"])
+
+
+def validate_time_seconds(connection: sqlite3.Connection, schema_version: str) -> None:
+    """Schema 1.3: stop_times carries integer twins of its time columns."""
+    columns = {row[1] for row in connection.execute('PRAGMA table_info("stop_times")')}
+    for text_column, seconds_column in TIME_SECONDS_COLUMNS:
+        if text_column not in columns:
+            continue
+        if seconds_column not in columns:
+            if schema_version == "1.2":
+                continue
+            raise ValueError(f"Schema {schema_version} requires stop_times.{seconds_column}")
+        bad = connection.execute(
+            f'SELECT COUNT(*) FROM stop_times WHERE COALESCE("{text_column}", \'\') <> \'\' AND "{seconds_column}" IS NULL'
+        ).fetchone()[0]
+        if bad:
+            raise ValueError(f"{bad} stop_times rows have {text_column} but no {seconds_column}")
 
 
 def validate_canonical(connection: sqlite3.Connection) -> None:
