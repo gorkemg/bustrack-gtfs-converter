@@ -16,6 +16,7 @@ Use this skill for any task that touches the generated `.sqlite` or `.sqlite.zip
 - The converter also adds `routes.route_rt_id`, which does not exist in standard GTFS.
 - The converter derives project-specific `canonical_routes` and `canonical_route_stops` tables (schema_version >= 1.1): one merged, maximum-extent stop ordering per `(route_id, direction_id)` with `progress_ratio` values from `0.0` to `1.0` for linear UI rendering.
 - The converter derives a project-specific `canonical_stop_counterparts` table (schema_version >= 1.2): per `(route_id, direction_id)` the opposite-direction twin of each stop, for "switch direction" UI. Absence of a row means no counterpart exists (e.g. loop routes).
+- The converter derives transfer tables (schema_version >= 1.4): `stop_lines` (lines per stop), `stop_transfers` (stops within walking distance) and `canonical_route_transfers` (ready-made transfer badges per canonical route stop with role best/along/rare).
 - The converter creates app-oriented indexes, but it does not add GTFS foreign keys or primary key constraints.
 - Release assets are published by agency tag, not via a generic "latest" release contract.
 - Scheduled upstream update checks run on a fixed UTC cadence, but GitHub Actions scheduling is best-effort rather than punctual.
