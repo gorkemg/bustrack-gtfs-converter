@@ -11,6 +11,7 @@
       "bbox": [-73.3038, 41.8675, -71.7452, 42.6460],
       "places_bbox": [-73.3997, 41.8675, -71.6493, 42.6538],
       "realtime": [],
+      "gtfs_variant": ["rail"],
       "smoke_trip": {"from": [42.3570, -72.5480], "to": [42.3909, -72.5253]},
       "address_points": {
         "source": "massgis",

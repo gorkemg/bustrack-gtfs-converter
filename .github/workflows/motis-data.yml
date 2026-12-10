@@ -90,6 +90,18 @@ jobs:
                 echo "::error::Release ${agency}${suffix} has no ${agency}.gtfs.zip yet. Run 'GTFS Sync & Release' with force_update first." >&2
                 exit 1
               }
+            # routing.json gtfs_variant (PVTA: rail): route on the variant feed of
+            # feeds.json instead, so Directions includes trains for every app.
+            rm -rf "manifest-${agency}"
+            gh release download "${agency}${suffix}" --repo "$GITHUB_REPOSITORY" \
+              --pattern feeds.json --dir "manifest-${agency}" --clobber || true
+            variant=$(python scripts/motis_build.py gtfs-asset --agency "$agency" --feeds "manifest-${agency}/feeds.json")
+            if [ -n "$variant" ]; then
+              gh release download "${agency}${suffix}" --repo "$GITHUB_REPOSITORY" \
+                --pattern "$variant" --dir "variant-${agency}" --clobber
+              mv "variant-${agency}/${variant}" "build/${agency}.gtfs.zip"
+              echo "${agency}: routing on variant feed ${variant}" | tee -a "$GITHUB_STEP_SUMMARY"
+            fi
           done
           ls -la build
 
