@@ -435,6 +435,33 @@ class ConvertTests(unittest.TestCase):
         self.assertEqual(convert.normalize_gtfs_time(" "), "")
         self.assertEqual(convert.normalize_gtfs_time("4:5:00"), "4:5:00")
 
+    def test_sqlite_import_zero_pads_times_for_text_ordering(self) -> None:
+        # UTA ships "5:30:00"; apps sort and compare times as text, so an
+        # unpadded value sorts after "10:00:00" (iOS 1.4 upcoming departures).
+        with tempfile.TemporaryDirectory() as temp_dir:
+            stop_times = Path(temp_dir) / "stop_times.txt"
+            stop_times.write_text(
+                "trip_id,arrival_time,departure_time,stop_id,stop_sequence\n"
+                "T1, 5:30:00,5:30:00,1,1\nT2,10:00:00,10:00:00,1,1\nT3,,,1,2\n",
+                encoding="utf-8",
+            )
+            connection = sqlite3.connect(":memory:")
+            try:
+                convert.create_gtfs_tables(connection, [stop_times])
+                convert.import_gtfs_data(connection, [stop_times])
+                rows = connection.execute(
+                    "SELECT trip_id, arrival_time, departure_time FROM stop_times "
+                    "WHERE departure_time IS NOT NULL ORDER BY departure_time"
+                ).fetchall()
+                empty = connection.execute(
+                    "SELECT arrival_time FROM stop_times WHERE trip_id = 'T3'"
+                ).fetchone()
+            finally:
+                connection.close()
+
+        self.assertEqual(rows, [("T1", "05:30:00", "05:30:00"), ("T2", "10:00:00", "10:00:00")])
+        self.assertEqual(empty, (None,))
+
     def test_write_normalized_gtfs_zip_cleans_times_and_fields(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             feed = Path(temp_dir) / "feed"
