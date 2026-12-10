@@ -871,6 +871,11 @@ def convert_value(raw_value: str, column_name: str) -> int | float | str | None:
     if value == "":
         return None
 
+    if column_name.strip() in GTFS_TIME_COLUMNS:
+        # Apps compare and sort GTFS times as text ("5:30:00" > "10:00:00"),
+        # so the SQLite pack stores them zero padded like the routing feed.
+        return normalize_gtfs_time(value)
+
     sqlite_type = infer_sqlite_type(column_name)
     if sqlite_type == "INTEGER":
         return int(value)
