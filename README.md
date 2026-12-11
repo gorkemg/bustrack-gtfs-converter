@@ -232,6 +232,22 @@ The pipeline currently validates:
 - presence of the transfer tables (schema 1.4); release validation also checks their references, distances and roles
 - release provenance fields in `app_metadata`
 
+### Backward compatibility with shipped apps
+
+Before a schema bump or any change to how values are written, compare the
+candidate with the production pack:
+
+```bash
+python3 scripts/client_compat.py check prod/pvta.sqlite.zip data/pvta.sqlite --verbose
+```
+
+It replays the SQL of every recorded store version (contract files extracted
+from the app tags with `client_compat.py extract`; they live in the private ops
+repository because the app code is private, never in this repository) and reports schema
+rejections, removed columns, type changes, queries that stop compiling and text
+format drift. Procedure and rules:
+[client-compat.md](.agents/skills/gtfs-sqlite-runtime/references/client-compat.md).
+
 ## Repository Layout
 
 - `scripts/convert.py`: end-to-end GTFS download, conversion, validation, packaging, and metadata generation
