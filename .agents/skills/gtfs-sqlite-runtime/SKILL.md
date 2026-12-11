@@ -32,6 +32,7 @@ Use this skill for any task that touches the generated `.sqlite` or `.sqlite.zip
 
 Read [references/schema.md](references/schema.md) for schema and GTFS differences.
 Read [references/platforms-and-urls.md](references/platforms-and-urls.md) for runtime loading, verification queries, platform examples, and release URL patterns.
+Read [references/client-compat.md](references/client-compat.md) before any schema bump or data-format change: the rules for compatible changes and `scripts/client_compat.py`, which replays the SQL of shipped app versions against a candidate pack. The per-app reading details and the contract files are private (gorkemg/bustrack-ops); never commit app SQL to this public repository.
 
 ## Agent workflow
 
@@ -69,5 +70,6 @@ sqlite3 data/pvta.sqlite "SELECT name, sql FROM sqlite_master WHERE type IN ('ta
 - Do not coerce GTFS time strings into naive local datetimes.
 - Do not assume release discovery via "latest". Use explicit tags such as `pvta`, `pvta-previous`, or `pvta-prerelease`. The `pvta-prerelease` tag is a beta-channel artifact built from the `beta` branch and must not be given to production clients. Archive snapshots are untagged maintainer-only draft releases and cannot be downloaded via tag URLs.
 - Do not assume the database enforces relational integrity for you.
+- Do not ship a schema or format change without running `scripts/client_compat.py check` against the production pack; store app versions stay in use for months.
 - Do not assume all agencies expose the same table set, column set, or `route_rt_id` behavior.
 - Do not tell other agents to poll exactly at the cron timestamp without allowing for GitHub scheduler lag.
