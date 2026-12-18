@@ -63,7 +63,7 @@ All values are physically stored as `TEXT`, but their semantic meaning differs:
 | `feed_start_date` | Effective service period start | GTFS date string `YYYYMMDD` | `20260501` |
 | `feed_end_date` | Effective service period end | GTFS date string `YYYYMMDD` | `20261231` |
 | `gtfs_source_filename` | Local extracted folder name used as source | String | `pvta` |
-| `schema_version` | App-facing schema contract version | String | `1.4` |
+| `schema_version` | App-facing schema contract version | String | `1.5` |
 
 Notes:
 
@@ -243,6 +243,33 @@ JOIN routes r ON r.route_id = t.transfer_route_id
 WHERE t.route_id = ? AND t.direction_id = ?
 ORDER BY t.stop_id, t.sort_key;
 ```
+
+### Station tables (schema_version >= 1.5)
+
+Built by `scripts/station_groups.py` after the transfer tables. Both tables always exist.
+
+```sql
+CREATE TABLE station_groups (
+    station_id TEXT PRIMARY KEY,   -- GTFS stop_id of the location_type 1 row, or "station:<slug>" when inferred
+    station_name TEXT NOT NULL,
+    station_lat REAL NOT NULL,     -- GTFS station coordinate, or centroid of the members when inferred
+    station_lon REAL NOT NULL,
+    kind TEXT NOT NULL,            -- 'hub' (3+ members) | 'pair' (2 members)
+    source TEXT NOT NULL,          -- 'gtfs' | 'inferred'
+    member_count INTEGER NOT NULL
+);
+CREATE TABLE station_group_members (
+    station_id TEXT NOT NULL,
+    stop_id TEXT NOT NULL,         -- served location_type 0 stop, in at most one station
+    label TEXT NOT NULL,           -- "Bay 7", "E", "Main / Masonic (W)", "→ East Towne"; never empty
+    sort_order INTEGER NOT NULL,   -- natural order of the labels
+    PRIMARY KEY (station_id, stop_id)
+);
+CREATE UNIQUE INDEX idx_station_group_members_stop_id ON station_group_members (stop_id);
+```
+
+- Clients should not draw `location_type` 1 rows as stops: they never have departures. Map such a row to its group via `station_groups.station_id`.
+- `inferred` stations exist only for agencies with `stations.infer` in `config/agencies.json` (UTA).
 
 ## Merged extra sources
 

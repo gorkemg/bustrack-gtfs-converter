@@ -125,6 +125,28 @@ Since `schema_version` `1.4`, every database contains three derived tables for "
 
 The tables are additive: apps that check only the major schema version ignore them. Column semantics: `.agents/skills/gtfs-sqlite-runtime/references/schema.md`.
 
+## Stations (schema 1.5)
+
+Since `schema_version` `1.5`, every database contains two derived tables that group stops belonging to one place (`scripts/station_groups.py`):
+
+| Table | One row per | Purpose |
+| :--- | :--- | :--- |
+| `station_groups` | station | `station_id`, display name, centre, `kind` (`hub` for 3+ stops, `pair` for 2), `source` (`gtfs`, `inferred`), `member_count` |
+| `station_group_members` | stop of a station | `label` for the UI ("Bay 7", "E", "Main / Masonic (W)", or "→ headsign" when the name says nothing) and `sort_order`; a stop belongs to at most one station |
+
+`source = gtfs` comes from `location_type` 1 stations and their children's `parent_station`; its `station_id` is the station row's `stop_id`, so an app that hides those rows (they never have departures) can map them to the group. Feeds without stations (UTA) can opt in to inference: stops whose name ends in a hub keyword (Station, Transit Center, Central, P+R, ...) and is equal after removing the bay or direction suffix, chained within `link_m` and spanning at most `max_span_m`:
+
+```json
+"stations": {
+  "infer": true,
+  "link_m": 150,
+  "max_span_m": 300,
+  "deny": ["Some Station"]
+}
+```
+
+`deny` lists base names that must not be grouped. Only served stops are members, and a station needs two. The tables are additive: apps that check only the major schema version ignore them. Concept: bustrack-iOS `docs/station-grouping.md`.
+
 ## Operations & Maintenance
 
 ### Local Conversion
