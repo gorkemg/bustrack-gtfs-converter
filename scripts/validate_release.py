@@ -11,7 +11,7 @@ from pathlib import Path
 
 MAX_DATABASE_SIZE = 2 * 1024 * 1024 * 1024
 # Minor versions only add tables or columns; apps check the major version only.
-SUPPORTED_SCHEMA_VERSIONS = {"1.2", "1.3", "1.4"}
+SUPPORTED_SCHEMA_VERSIONS = {"1.2", "1.3", "1.4", "1.5"}
 TIME_SECONDS_COLUMNS = (("arrival_time", "arrival_secs"), ("departure_time", "departure_secs"))
 
 
@@ -89,6 +89,7 @@ def validate_release(archive_path: Path, agency: str) -> None:
                 validate_canonical(connection)
                 validate_time_seconds(connection, metadata["schema_version"])
                 validate_transfers(connection, metadata["schema_version"])
+                validate_stations(connection, metadata["schema_version"])
 
 
 def validate_time_seconds(connection: sqlite3.Connection, schema_version: str) -> None:
@@ -142,6 +143,37 @@ def validate_transfers(connection: sqlite3.Connection, schema_version: str) -> N
     matches = {row[0] for row in connection.execute("SELECT DISTINCT match_type FROM stop_transfers")}
     if not roles <= TRANSFER_ROLES or not matches <= TRANSFER_MATCH_TYPES:
         raise ValueError("Unknown transfer role or match type")
+
+
+STATION_TABLES = ("station_groups", "station_group_members")
+STATION_KINDS = {"hub", "pair"}
+STATION_SOURCES = {"gtfs", "inferred"}
+
+
+def validate_stations(connection: sqlite3.Connection, schema_version: str) -> None:
+    """Schema 1.5: station tables exist; members are real, served stops in exactly one station."""
+    tables = {row[0] for row in connection.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    if schema_version in ("1.2", "1.3", "1.4") and not set(STATION_TABLES) & tables:
+        return
+    if not set(STATION_TABLES) <= tables:
+        raise ValueError(f"Schema {schema_version} requires {', '.join(STATION_TABLES)}")
+    checks = {
+        "station members with unknown stop": "SELECT COUNT(*) FROM station_group_members m LEFT JOIN stops s ON s.stop_id = m.stop_id "
+        "WHERE s.stop_id IS NULL",
+        "station members without a station": "SELECT COUNT(*) FROM station_group_members m LEFT JOIN station_groups g "
+        "ON g.station_id = m.station_id WHERE g.station_id IS NULL",
+        "stations with a wrong member count": "SELECT COUNT(*) FROM station_groups g WHERE g.member_count < 2 OR g.member_count <> "
+        "(SELECT COUNT(*) FROM station_group_members m WHERE m.station_id = g.station_id)",
+        "station members with an empty label": "SELECT COUNT(*) FROM station_group_members WHERE TRIM(label) = ''",
+    }
+    for label, query in checks.items():
+        bad = connection.execute(query).fetchone()[0]
+        if bad:
+            raise ValueError(f"{bad} {label}")
+    kinds = {row[0] for row in connection.execute("SELECT DISTINCT kind FROM station_groups")}
+    sources = {row[0] for row in connection.execute("SELECT DISTINCT source FROM station_groups")}
+    if not kinds <= STATION_KINDS or not sources <= STATION_SOURCES:
+        raise ValueError("Unknown station kind or source")
 
 
 def validate_canonical(connection: sqlite3.Connection) -> None:

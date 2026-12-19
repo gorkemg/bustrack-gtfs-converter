@@ -12,7 +12,7 @@ from pathlib import Path
 from unittest.mock import patch
 from urllib.error import HTTPError, URLError
 
-from scripts import convert, stop_transfers
+from scripts import convert, station_groups, stop_transfers
 
 
 class ConvertTests(unittest.TestCase):
@@ -537,6 +537,7 @@ class ConvertTests(unittest.TestCase):
                 convert.create_canonical_route_tables(connection)
                 convert.create_canonical_stop_counterpart_table(connection)
                 stop_transfers.create_transfer_tables(connection)
+                station_groups.create_station_tables(connection)
                 connection.execute(
                     "INSERT INTO canonical_routes VALUES ('R1', 0, 'Label', '1', '2', 100.0)"
                 )

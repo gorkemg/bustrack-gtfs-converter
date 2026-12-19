@@ -49,6 +49,9 @@
   },
   {
     "id": "uta",
-    "url": "https://gtfsfeed.rideuta.com/GTFS.zip"
+    "url": "https://gtfsfeed.rideuta.com/GTFS.zip",
+    "stations": {
+      "infer": true
+    }
   }
 ]
