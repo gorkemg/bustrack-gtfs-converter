@@ -35,7 +35,7 @@ if ! swapon --show=NAME --noheadings | grep -q '^/swapfile$'; then
   grep -q '^/swapfile ' /etc/fstab || echo '/swapfile none swap sw 0 0' >> /etc/fstab
 fi
 
-# Security updates install automatically; a required reboot happens at 09:00
+# Security updates install automatically; a required reboot happens at 07:00
 # UTC. Automatic-Reboot-Time is local time, so the node runs on UTC.
 timedatectl set-timezone Etc/UTC
 install -o root -g root -m 0644 "$here/20auto-upgrades" /etc/apt/apt.conf.d/20auto-upgrades
