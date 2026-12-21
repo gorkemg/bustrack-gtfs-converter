@@ -60,4 +60,4 @@ The backend's alert engine watches this node (checks `routing.*`, see the backen
 
 `motis_update.py report` writes the snapshot; every probe is best effort, a missing value is `null`. Pending updates come from `apt-check`, cached for an hour.
 
-Updates: `unattended-upgrades` installs security updates; when one needs a reboot the node reboots at 09:00 UTC (04:00 US Eastern). The backend treats a boot in 09:00 to 09:20 UTC after `reboot-required` as planned. After changing anything in this directory, re-run `install.sh` (idempotent; it validates the Caddyfile before restarting Caddy).
+Updates: `unattended-upgrades` installs security updates; when one needs a reboot the node reboots at 07:00 UTC (08:00 Berlin in winter, 09:00 in summer). The backend treats a boot from 08:00 to 10:00 Berlin after `reboot-required` as planned. After changing anything in this directory, re-run `install.sh` (idempotent; it validates the Caddyfile before restarting Caddy).

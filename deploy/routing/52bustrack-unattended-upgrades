@@ -1,7 +1,6 @@
 // BusTrack routing node: security updates install automatically and a
-// required reboot happens at 09:00 UTC (04:00 US Eastern, the quietest hour
-// for PVTA and UTA). The backend classifies a boot in 09:00-09:20 UTC after
-// /var/run/reboot-required as planned (🔄), any other boot as unplanned.
+// required reboot happens at 07:00 UTC (08:00 Berlin in winter, 09:00 in
+// summer). The backend recognizes 08:00-10:00 Berlin if a reboot was pending.
 Unattended-Upgrade::Automatic-Reboot "true";
 Unattended-Upgrade::Automatic-Reboot-WithUsers "true";
-Unattended-Upgrade::Automatic-Reboot-Time "09:00";
+Unattended-Upgrade::Automatic-Reboot-Time "07:00";
