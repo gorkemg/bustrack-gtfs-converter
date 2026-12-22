@@ -271,6 +271,46 @@ CREATE UNIQUE INDEX idx_station_group_members_stop_id ON station_group_members (
 - Clients should not draw `location_type` 1 rows as stops: they never have departures. Map such a row to its group via `station_groups.station_id`.
 - `inferred` stations exist only for agencies with `stations.infer` in `config/agencies.json` (UTA).
 
+### Route pattern tables (schema_version >= 1.6)
+
+Built by `scripts/route_patterns.py` after the station tables. All four tables always exist.
+
+```sql
+CREATE TABLE route_patterns (
+    pattern_id TEXT PRIMARY KEY,      -- "<route_id>:<direction_id>:<12 hex of sha1(route, direction, shape, stops)>"
+    route_id TEXT NOT NULL,
+    direction_id INTEGER NOT NULL,    -- 0 when the feed has no direction_id
+    shape_id TEXT,                    -- NULL when the trips carry no shape; part of the pattern key
+    first_stop_id TEXT NOT NULL,
+    terminal_stop_id TEXT NOT NULL,   -- short-turn label source
+    stop_count INTEGER NOT NULL,
+    trip_count INTEGER NOT NULL,      -- trips over the whole feed period, not per service day
+    headsign TEXT NOT NULL,           -- most common trip_headsign ('' when none)
+    is_primary INTEGER NOT NULL       -- exactly one 1 per (route_id, direction_id): max trip_count, ties to smaller pattern_id
+);
+CREATE INDEX idx_route_patterns_route_direction ON route_patterns (route_id, direction_id);
+CREATE TABLE route_pattern_stops (
+    pattern_id TEXT NOT NULL,
+    stop_sequence INTEGER NOT NULL,   -- 0-based order within the pattern
+    stop_id TEXT NOT NULL,
+    PRIMARY KEY (pattern_id, stop_sequence)
+);
+CREATE TABLE trip_patterns (
+    trip_id TEXT PRIMARY KEY,
+    pattern_id TEXT NOT NULL
+);
+CREATE INDEX idx_trip_patterns_pattern_id ON trip_patterns (pattern_id);
+CREATE TABLE shape_simplified (
+    shape_id TEXT PRIMARY KEY,        -- only shapes used by a pattern
+    tolerance_m REAL NOT NULL,        -- Douglas-Peucker tolerance (5)
+    point_count INTEGER NOT NULL,
+    polyline TEXT NOT NULL            -- Google encoded polyline, precision 1e5, lat before lon, in shape_pt_sequence order
+);
+```
+
+- Patterns running on a service day: `trip_patterns` joined with `trips.service_id` and the calendar.
+- Map line per route and direction: the primary pattern's `shape_id`, or sum `trip_count` per `shape_id` when a client prefers per-shape weight.
+
 ## Merged extra sources
 
 A variant build of an agency (`{agency}.{variant}.sqlite.zip`, offered only via `feeds.json` `variants`, marked by `app_metadata.variant_requires`) contains trips from merged `extra_sources` (see README, for example Amtrak and CTrail Hartford Line rail in `pvta`). Their ids are prefixed (`amtrak-…`, `ctrail-…`), their routes carry their own `agency_id` and usually `route_type = 2`, and they have no realtime feed (`route_rt_id` equals the prefixed `route_id`). `app_metadata.agency_id`, `feed_start_date` and `feed_end_date` always describe the primary feed. The primary `{agency}.sqlite.zip` never contains extra sources. Clients that list or style routes should group by `route_type` / `agency_id` rather than assume every route is a bus of the primary agency.
