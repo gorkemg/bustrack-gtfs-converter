@@ -11,7 +11,7 @@ from pathlib import Path
 
 MAX_DATABASE_SIZE = 2 * 1024 * 1024 * 1024
 # Minor versions only add tables or columns; apps check the major version only.
-SUPPORTED_SCHEMA_VERSIONS = {"1.2", "1.3", "1.4", "1.5"}
+SUPPORTED_SCHEMA_VERSIONS = {"1.2", "1.3", "1.4", "1.5", "1.6"}
 TIME_SECONDS_COLUMNS = (("arrival_time", "arrival_secs"), ("departure_time", "departure_secs"))
 
 
@@ -90,6 +90,7 @@ def validate_release(archive_path: Path, agency: str) -> None:
                 validate_time_seconds(connection, metadata["schema_version"])
                 validate_transfers(connection, metadata["schema_version"])
                 validate_stations(connection, metadata["schema_version"])
+                validate_patterns(connection, metadata["schema_version"])
 
 
 def validate_time_seconds(connection: sqlite3.Connection, schema_version: str) -> None:
@@ -174,6 +175,40 @@ def validate_stations(connection: sqlite3.Connection, schema_version: str) -> No
     sources = {row[0] for row in connection.execute("SELECT DISTINCT source FROM station_groups")}
     if not kinds <= STATION_KINDS or not sources <= STATION_SOURCES:
         raise ValueError("Unknown station kind or source")
+
+
+PATTERN_TABLES = ("route_patterns", "route_pattern_stops", "trip_patterns", "shape_simplified")
+
+
+def validate_patterns(connection: sqlite3.Connection, schema_version: str) -> None:
+    """Schema 1.6: every trip has one pattern, one primary pattern per route and direction."""
+    tables = {row[0] for row in connection.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    if schema_version in ("1.2", "1.3", "1.4", "1.5") and not set(PATTERN_TABLES) & tables:
+        return
+    if not set(PATTERN_TABLES) <= tables:
+        raise ValueError(f"Schema {schema_version} requires {', '.join(PATTERN_TABLES)}")
+    checks = {
+        "trips without a pattern": "SELECT COUNT(*) FROM trips t JOIN (SELECT DISTINCT trip_id FROM stop_times) st ON st.trip_id = t.trip_id "
+        "LEFT JOIN trip_patterns p ON p.trip_id = t.trip_id WHERE t.route_id IS NOT NULL AND p.trip_id IS NULL",
+        "trip patterns with unknown pattern": "SELECT COUNT(*) FROM trip_patterns t LEFT JOIN route_patterns p ON p.pattern_id = t.pattern_id "
+        "WHERE p.pattern_id IS NULL",
+        "patterns with a wrong trip count": "SELECT COUNT(*) FROM route_patterns p WHERE p.trip_count < 1 OR p.trip_count <> "
+        "(SELECT COUNT(*) FROM trip_patterns t WHERE t.pattern_id = p.pattern_id)",
+        "patterns with a wrong stop count": "SELECT COUNT(*) FROM route_patterns p WHERE p.stop_count < 1 OR p.stop_count <> "
+        "(SELECT COUNT(*) FROM route_pattern_stops s WHERE s.pattern_id = p.pattern_id)",
+        "route directions without exactly one primary pattern": "SELECT COUNT(*) FROM (SELECT route_id, direction_id, SUM(is_primary) AS primaries "
+        "FROM route_patterns GROUP BY route_id, direction_id) WHERE primaries <> 1",
+        "primary patterns with fewer trips than another pattern": "SELECT COUNT(*) FROM route_patterns p JOIN route_patterns o "
+        "ON o.route_id = p.route_id AND o.direction_id = p.direction_id WHERE p.is_primary = 1 AND o.trip_count > p.trip_count",
+        "pattern stops with unknown stop": "SELECT COUNT(*) FROM route_pattern_stops s LEFT JOIN stops x ON x.stop_id = s.stop_id "
+        "WHERE x.stop_id IS NULL",
+        "simplified shapes without a pattern or empty": "SELECT COUNT(*) FROM shape_simplified s WHERE s.point_count < 2 OR s.polyline = '' "
+        "OR NOT EXISTS (SELECT 1 FROM route_patterns p WHERE p.shape_id = s.shape_id)",
+    }
+    for label, query in checks.items():
+        bad = connection.execute(query).fetchone()[0]
+        if bad:
+            raise ValueError(f"{bad} {label}")
 
 
 def validate_canonical(connection: sqlite3.Connection) -> None:

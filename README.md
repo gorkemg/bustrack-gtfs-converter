@@ -83,7 +83,7 @@ Every generated SQLite database contains an `app_metadata` table. This serves as
 | :--- | :--- |
 | `agency_id` | Unique identifier (e.g., `pvta`, `uta`) to prevent cross-agency data loading. |
 | `build_timestamp` | ISO-8601 timestamp of the conversion process. |
-| `schema_version` | Internal versioning of the database structure. Current version: `1.4` (1.1 canonical route tables, 1.2 opposite-direction stop counterparts, 1.3 integer `arrival_secs`/`departure_secs` in `stop_times`, 1.4 transfer tables). Minor versions only add tables or columns; apps check the major version. |
+| `schema_version` | Internal versioning of the database structure. Current version: `1.6` (1.1 canonical route tables, 1.2 opposite-direction stop counterparts, 1.3 integer `arrival_secs`/`departure_secs` in `stop_times`, 1.4 transfer tables, 1.5 station tables, 1.6 route patterns and simplified shapes). Minor versions only add tables or columns; apps check the major version. |
 | `git_commit_sha` | The exact version of the conversion logic used. |
 | `workflow_run_id` | Reference to the GitHub Action run for full traceability. |
 | `feed_start_date` | Commencement date of the GTFS schedule validity. |
@@ -146,6 +146,19 @@ Since `schema_version` `1.5`, every database contains two derived tables that gr
 ```
 
 `deny` lists base names that must not be grouped. Only served stops are members, and a station needs two. The tables are additive: apps that check only the major schema version ignore them. Concept: bustrack-iOS `docs/station-grouping.md`.
+
+## Route patterns (schema 1.6)
+
+Since `schema_version` `1.6`, every database contains four derived tables that describe which stop sequences of a route actually run (`scripts/route_patterns.py`). `canonical_route_stops` stays the merged superset axis; the pattern tables add the variants behind it:
+
+| Table | One row per | Purpose |
+| :--- | :--- | :--- |
+| `route_patterns` | distinct (route, direction, ordered stops, shape) | `first_stop_id`, `terminal_stop_id`, `stop_count`, `trip_count` over the whole feed, most common `headsign`, `is_primary` |
+| `route_pattern_stops` | stop of a pattern | ordered `stop_id`s (`stop_sequence` from 0) |
+| `trip_patterns` | trip | `trip_id` -> `pattern_id` |
+| `shape_simplified` | shape used by a pattern | Google encoded polyline (precision 5) after Douglas-Peucker with 5 m tolerance; the raw `shapes` table stays |
+
+`is_primary` is 1 for exactly one pattern per route and direction: the most trips, ties to the smaller `pattern_id`. A map that draws one line per route and direction can use the primary pattern's shape; short turns are the non-primary patterns, labelled by their `terminal_stop_id`. Which patterns run on a given day comes from `trip_patterns` joined with the calendar. `pattern_id` is `<route_id>:<direction_id>:<hash>` and stays stable while the stop sequence and shape do not change. Measured on the 2026-12-20 packs: PVTA 449 patterns for 123 route directions (R44 outbound 34), UTA 225 for 180; about +0.5 MB (PVTA) and +0.3 MB (UTA) compressed. The tables are additive: apps that check only the major schema version ignore them. Concept: bustrack-iOS `docs/route-line-sheet.md` (E7).
 
 ## Operations & Maintenance
 

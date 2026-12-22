@@ -29,10 +29,12 @@ try:  # `python scripts/convert.py` (workflows) and `from scripts import convert
     from extra_sources import ExtraSource, composite_source_metadata, merge_extra_source, parse_extra_sources, parse_variant
     from stop_transfers import TransferConfig, build_stop_transfers, parse_transfer_config
     from station_groups import StationConfig, build_station_groups, parse_station_config
+    from route_patterns import build_route_patterns
 except ModuleNotFoundError:  # pragma: no cover
     from scripts.extra_sources import ExtraSource, composite_source_metadata, merge_extra_source, parse_extra_sources, parse_variant
     from scripts.stop_transfers import TransferConfig, build_stop_transfers, parse_transfer_config
     from scripts.station_groups import StationConfig, build_station_groups, parse_station_config
+    from scripts.route_patterns import build_route_patterns
 
 
 LOGGER = logging.getLogger("gtfs_converter")
@@ -688,7 +690,12 @@ def normalize_gtfs_time(value: str) -> str:
     return f"{int(hours):02d}:{minutes}:{seconds}"
 
 
-SCHEMA_VERSION = "1.5"
+SCHEMA_VERSION = "1.6"
+
+# schema_version >= 1.6: route_patterns, route_pattern_stops, trip_patterns and
+# shape_simplified (scripts/route_patterns.py): the distinct stop sequences and
+# shapes of each route and direction, the primary one per direction, and one
+# encoded polyline per used shape; tables only, nothing existing changes.
 
 # schema_version >= 1.5: station tables station_groups and station_group_members
 # (scripts/station_groups.py) group a GTFS parent station's stops, or inferred
@@ -2330,6 +2337,18 @@ def build_station_tables(connection: sqlite3.Connection, config: StationConfig) 
     )
 
 
+def build_pattern_tables(connection: sqlite3.Connection) -> None:
+    """Schema 1.6 route pattern tables; see scripts/route_patterns.py for the rules."""
+    counts = build_route_patterns(connection)
+    LOGGER.info(
+        "Created route pattern tables: %d patterns (%d primary), %d trips, %d simplified shapes",
+        counts["patterns"],
+        counts["primary"],
+        counts["trips"],
+        counts["shapes"],
+    )
+
+
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description="Convert a GTFS directory into an optimized SQLite database."
@@ -2608,6 +2627,7 @@ def build_outputs(
         ("build stop counterparts", lambda: build_canonical_stop_counterparts(connection), (ValueError, sqlite3.Error)),
         ("build stop transfers", lambda: build_transfer_tables(connection, transfer_config or TransferConfig()), (ValueError, sqlite3.Error)),
         ("build station groups", lambda: build_station_tables(connection, station_config or StationConfig()), (ValueError, sqlite3.Error)),
+        ("build route patterns", lambda: build_pattern_tables(connection), (ValueError, sqlite3.Error)),
         # Index builds and the seconds UPDATE leave half-filled pages; VACUUM
         # repacks them and shrinks the download by about 1 MB per pack.
         ("compact database", lambda: connection.execute("VACUUM"), (sqlite3.Error,)),
