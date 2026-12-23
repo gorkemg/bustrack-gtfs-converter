@@ -62,6 +62,19 @@ class PublishingPipelineTest(unittest.TestCase):
                         promote.index('gh release delete "$next"'))
         self.assertIn('publish_manifest.sh "$AGENCY" "$AGENCY" rollback', read("rollback.yml"))
 
+    def test_sync_reads_the_osm_clips_motis_caches(self):
+        # A cache entry is found only with the same key prefix and the same path list.
+        def osm_cache_blocks(text: str) -> list[tuple[str, str]]:
+            return re.findall(r"path: \|\n((?:            osm/.+\n)+)          key: (osm-clips-.+)\n", text)
+        motis, sync = osm_cache_blocks(read("motis-data.yml")), osm_cache_blocks(read("gtfs-sync-release.yml"))
+        self.assertTrue(motis)
+        self.assertEqual(len(sync), 1)
+        self.assertIn(sync[0], motis)
+        text = read("gtfs-sync-release.yml")
+        self.assertIn("actions/cache/restore@", text)
+        self.assertNotIn("actions/cache/save@", text.split("Restore OSM Clips")[1].split("Run Converter")[0])
+        self.assertIn('args+=(--osm-roads "$OSM_ROADS"', text)
+
     def test_previous_asset_is_picked_by_exact_name(self):
         # The production release also holds content-addressed *.sqlite.zip copies listed in feeds.json.
         self.assertNotIn('.endswith(".sqlite.zip")', read("gtfs-sync-release.yml"))

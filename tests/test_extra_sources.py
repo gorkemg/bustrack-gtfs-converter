@@ -233,6 +233,7 @@ class MergeTests(unittest.TestCase):
             convert.build_canonical_stop_counterparts(connection)
             convert.build_transfer_tables(connection, convert.TransferConfig())
             convert.build_station_tables(connection, convert.StationConfig())
+            convert.build_street_anchor_table(connection, None, "")
             rail = connection.execute("SELECT COUNT(*) FROM routes WHERE route_type = 2").fetchone()[0]
         finally:
             connection.close()
