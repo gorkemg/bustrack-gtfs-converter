@@ -134,6 +134,77 @@ jobs:
           echo "TIMESTAMP=$(date -u +'%Y%m%d-%H%M')" >> "$GITHUB_ENV"
           echo "value=$(date -u +'%Y%m%d-%H%M')" >> "$GITHUB_OUTPUT"
 
+      # Street anchors (schema 1.7, scripts/street_anchors.py) need the agency's OSM streets. Reuse the weekly
+      # clips that motis-data.yml caches (same key and paths, so the cache entry matches); only without a cached
+      # clip download the Geofabrik extract. Without OSM the pack still builds, with an empty anchor table.
+      - name: Prepare OSM Streets Key
+        id: osm_key
+        env:
+          AGENCY: ${{ matrix.agency }}
+        run: |
+          routed=$(python -c 'import json,sys; print(str(any(a["id"] == sys.argv[1] for a in json.load(open("config/routing.json"))["agencies"])).lower())' "$AGENCY")
+          echo "routed=${routed}" >> "$GITHUB_OUTPUT"
+          echo "OSM_WEEK=$(date -u +'%G-W%V')" >> "$GITHUB_ENV"
+          echo "OSM_CONFIG=$(python scripts/motis_build.py osm-cache-key)" >> "$GITHUB_ENV"
+
+      - name: Restore OSM Clips
+        if: steps.osm_key.outputs.routed == 'true'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            osm/*-clip.osm.pbf
+            osm/*-places.osm.pbf
+          key: osm-clips-${{ env.OSM_CONFIG }}-${{ env.OSM_WEEK }}
+          restore-keys: |
+            osm-clips-${{ env.OSM_CONFIG }}-
+
+      - name: Extract OSM Streets
+        if: steps.osm_key.outputs.routed == 'true'
+        env:
+          AGENCY: ${{ matrix.agency }}
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq osmium-tool
+          mkdir -p osm
+          # The places clip is wider (intercity stops) where an agency has one.
+          clip="osm/${AGENCY}-places.osm.pbf"
+          [ -s "$clip" ] || clip="osm/${AGENCY}-clip.osm.pbf"
+          if [ ! -s "$clip" ]; then
+            echo "No cached OSM clip for ${AGENCY}; downloading the Geofabrik extract."
+            url=$(python -c 'import json,sys; print({a["id"]: a for a in json.load(open("config/routing.json"))["agencies"]}[sys.argv[1]]["osm_url"])' "$AGENCY")
+            # Geofabrik redirects -latest with an http:// Location; follow each hop on https (as motis-data.yml).
+            for _ in 1 2 3 4 5; do
+              location=$(curl --silent --show-error --fail --head --proto '=https' --retry 4 --retry-delay 15 \
+                --output /dev/null --write-out '%{redirect_url}' "$url") || { url=""; break; }
+              [ -z "$location" ] && break
+              url="https://${location#*://}"
+            done
+            if [ -n "$url" ] && curl --fail --retry 4 --retry-delay 15 --retry-connrefused --proto '=https' \
+              --output "osm/${AGENCY}-source.osm.pbf" "$url"; then
+              python scripts/motis_build.py clip-commands | grep -F "osm/${AGENCY}-source.osm.pbf" | while read -r line; do
+                $line || rm -f "osm/${AGENCY}-clip.osm.pbf" "osm/${AGENCY}-places.osm.pbf"
+              done
+              rm -f "osm/${AGENCY}-source.osm.pbf"
+              clip="osm/${AGENCY}-places.osm.pbf"
+              [ -s "$clip" ] || clip="osm/${AGENCY}-clip.osm.pbf"
+            fi
+          fi
+          if [ ! -s "$clip" ]; then
+            echo "::warning::No OSM streets for ${AGENCY}; stop_street_anchors stays empty in this build."
+            exit 0
+          fi
+          # OSM trouble must never hold back a timetable: warn and build without anchors.
+          if ! osmium tags-filter --overwrite "$clip" "$(python scripts/street_anchors.py osmium-filter)" \
+              -o "osm/${AGENCY}-highways.osm.pbf" \
+            || ! osmium export --overwrite -f geojsonseq --geometry-types linestring,polygon \
+              "osm/${AGENCY}-highways.osm.pbf" -o "osm/${AGENCY}-highways.geojsonseq"; then
+            echo "::warning::Could not extract OSM streets for ${AGENCY}; stop_street_anchors stays empty in this build."
+            exit 0
+          fi
+          echo "OSM_ROADS=osm/${AGENCY}-highways.geojsonseq" >> "$GITHUB_ENV"
+          echo "OSM_TIMESTAMP=$(osmium fileinfo -e -g data.timestamp.last "$clip" || true)" >> "$GITHUB_ENV"
+          ls -la osm
+
       - name: Run Converter
         id: converter
         env:
@@ -149,6 +220,9 @@ jobs:
           args=()
           if [ "$RELEASE_CHANNEL" = "beta" ] || { [ "$EVENT_NAME" = "workflow_dispatch" ] && [ "$FORCE_UPDATE" = "true" ]; }; then
             args+=(--force-update)
+          fi
+          if [ -n "${OSM_ROADS:-}" ]; then
+            args+=(--osm-roads "$OSM_ROADS" --osm-timestamp "${OSM_TIMESTAMP:-}")
           fi
           python scripts/convert.py --agency "$AGENCY" --cleanup-extracted --status-file converter-status "${args[@]}" 2>&1 | tee "logs/${AGENCY}.log"
 

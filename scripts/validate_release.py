@@ -11,7 +11,7 @@ from pathlib import Path
 
 MAX_DATABASE_SIZE = 2 * 1024 * 1024 * 1024
 # Minor versions only add tables or columns; apps check the major version only.
-SUPPORTED_SCHEMA_VERSIONS = {"1.2", "1.3", "1.4", "1.5", "1.6"}
+SUPPORTED_SCHEMA_VERSIONS = {"1.2", "1.3", "1.4", "1.5", "1.6", "1.7"}
 TIME_SECONDS_COLUMNS = (("arrival_time", "arrival_secs"), ("departure_time", "departure_secs"))
 
 
@@ -91,6 +91,7 @@ def validate_release(archive_path: Path, agency: str) -> None:
                 validate_transfers(connection, metadata["schema_version"])
                 validate_stations(connection, metadata["schema_version"])
                 validate_patterns(connection, metadata["schema_version"])
+                validate_street_anchors(connection, metadata["schema_version"])
 
 
 def validate_time_seconds(connection: sqlite3.Connection, schema_version: str) -> None:
@@ -209,6 +210,37 @@ def validate_patterns(connection: sqlite3.Connection, schema_version: str) -> No
         bad = connection.execute(query).fetchone()[0]
         if bad:
             raise ValueError(f"{bad} {label}")
+
+
+STREET_ANCHORS_TABLE = "stop_street_anchors"
+STREET_ANCHOR_MAX_DISTANCE_M = 40.0
+
+
+def validate_street_anchors(connection: sqlite3.Connection, schema_version: str) -> None:
+    """Schema 1.7: the street anchor table exists (it may be empty); every row is a known stop near its anchor."""
+    tables = {row[0] for row in connection.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    if schema_version in ("1.2", "1.3", "1.4", "1.5", "1.6") and STREET_ANCHORS_TABLE not in tables:
+        return
+    if STREET_ANCHORS_TABLE not in tables:
+        raise ValueError(f"Schema {schema_version} requires {STREET_ANCHORS_TABLE}")
+    checks = {
+        "street anchors with unknown stop": f"SELECT COUNT(*) FROM {STREET_ANCHORS_TABLE} a LEFT JOIN stops s ON s.stop_id = a.stop_id "
+        "WHERE s.stop_id IS NULL",
+        "street anchors out of range": f"SELECT COUNT(*) FROM {STREET_ANCHORS_TABLE} WHERE typeof(anchor_lat) <> 'real' "
+        "OR typeof(anchor_lon) <> 'real' OR anchor_lat NOT BETWEEN -90 AND 90 OR anchor_lon NOT BETWEEN -180 AND 180 "
+        f"OR distance_m < 0 OR distance_m > {STREET_ANCHOR_MAX_DISTANCE_M} OR TRIM(highway) = ''",
+        # A cheap cross-check of distance_m: the anchor must not be farther from its stop than about 1.5 times the limit.
+        "street anchors far from their stop": f"SELECT COUNT(*) FROM {STREET_ANCHORS_TABLE} a JOIN stops s ON s.stop_id = a.stop_id "
+        "WHERE ABS(a.anchor_lat - s.stop_lat) > 0.0006 OR ABS(a.anchor_lon - s.stop_lon) > 0.0009",
+    }
+    for label, query in checks.items():
+        bad = connection.execute(query).fetchone()[0]
+        if bad:
+            raise ValueError(f"{bad} {label}")
+    if connection.execute(f"SELECT 1 FROM {STREET_ANCHORS_TABLE} LIMIT 1").fetchone() is not None:
+        metadata = dict(connection.execute("SELECT key, value FROM app_metadata"))
+        if metadata.get("street_anchors_license") != "ODbL-1.0" or not metadata.get("street_anchors_attribution"):
+            raise ValueError("Street anchors need the ODbL notice in app_metadata")
 
 
 def validate_canonical(connection: sqlite3.Connection) -> None:

@@ -30,11 +30,13 @@ try:  # `python scripts/convert.py` (workflows) and `from scripts import convert
     from stop_transfers import TransferConfig, build_stop_transfers, parse_transfer_config
     from station_groups import StationConfig, build_station_groups, parse_station_config
     from route_patterns import build_route_patterns
+    from street_anchors import TABLE as STREET_ANCHORS_TABLE, build_street_anchors, load_roads
 except ModuleNotFoundError:  # pragma: no cover
     from scripts.extra_sources import ExtraSource, composite_source_metadata, merge_extra_source, parse_extra_sources, parse_variant
     from scripts.stop_transfers import TransferConfig, build_stop_transfers, parse_transfer_config
     from scripts.station_groups import StationConfig, build_station_groups, parse_station_config
     from scripts.route_patterns import build_route_patterns
+    from scripts.street_anchors import TABLE as STREET_ANCHORS_TABLE, build_street_anchors, load_roads
 
 
 LOGGER = logging.getLogger("gtfs_converter")
@@ -690,8 +692,11 @@ def normalize_gtfs_time(value: str) -> str:
     return f"{int(hours):02d}:{minutes}:{seconds}"
 
 
-SCHEMA_VERSION = "1.6"
+SCHEMA_VERSION = "1.7"
 
+# schema_version >= 1.7: stop_street_anchors (scripts/street_anchors.py), the
+# closest point on a drivable OSM street per stop, so apps can ask Look Around
+# where the recording car drove; table only, nothing existing changes.
 # schema_version >= 1.6: route_patterns, route_pattern_stops, trip_patterns and
 # shape_simplified (scripts/route_patterns.py): the distinct stop sequences and
 # shapes of each route and direction, the primary one per direction, and one
@@ -895,7 +900,7 @@ def validate_database(sqlite_path: Path, csv_folder: Path) -> tuple[int, int]:
         # canonical_routes must be populated for any real feed. The
         # counterpart table only has to exist: a feed consisting solely of
         # one-directional loop routes legitimately yields zero counterparts.
-        for derived_table in ("canonical_routes", "canonical_stop_counterparts", *TRANSFER_TABLES, *STATION_TABLES):
+        for derived_table in ("canonical_routes", "canonical_stop_counterparts", *TRANSFER_TABLES, *STATION_TABLES, STREET_ANCHORS_TABLE):
             if not table_exists(connection, derived_table):
                 LOGGER.error(
                     "Sanity check failed: %s table is missing", derived_table
@@ -2349,6 +2354,19 @@ def build_pattern_tables(connection: sqlite3.Connection) -> None:
     )
 
 
+def build_street_anchor_table(connection: sqlite3.Connection, osm_roads: Path | None, osm_timestamp: str) -> None:
+    """Schema 1.7 street anchors; see scripts/street_anchors.py for the rules."""
+    if osm_roads is None:
+        LOGGER.warning("No OSM roads given (--osm-roads); stop_street_anchors stays empty")
+    counts = build_street_anchors(connection, load_roads(osm_roads) if osm_roads else None, osm_timestamp)
+    LOGGER.info(
+        "Created street anchors: %d of %d stops (%d OSM street segments near stops)",
+        counts["anchors"],
+        counts["stops"],
+        counts["segments"],
+    )
+
+
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description="Convert a GTFS directory into an optimized SQLite database."
@@ -2390,6 +2408,13 @@ def parse_args() -> argparse.Namespace:
         help="Force download and conversion even if no newer GTFS source metadata is detected.",
     )
     parser.add_argument("--status-file", type=Path, help="Write the successful conversion result to this file.")
+    parser.add_argument(
+        "--osm-roads",
+        type=Path,
+        help="osmium geojsonseq export of the agency's OSM highways for stop_street_anchors; "
+        "without it the table stays empty.",
+    )
+    parser.add_argument("--osm-timestamp", default="", help="OSM data timestamp recorded with the street anchors.")
     return parser.parse_args()
 
 
@@ -2504,6 +2529,10 @@ def main() -> int:
         LOGGER.error("Invalid stations config: %s", error)
         return 1
 
+    if args.osm_roads and not args.osm_roads.is_file():
+        LOGGER.error("OSM roads file does not exist: %s", args.osm_roads)
+        return 1
+
     if should_download:
         try:
             download_and_extract_zip(gtfs_url, input_path)
@@ -2534,7 +2563,13 @@ def main() -> int:
 
     agency_label = args.agency or input_path.name
     result = build_outputs(
-        input_path, output_path, agency_label, transfer_config=transfer_config, station_config=station_config
+        input_path,
+        output_path,
+        agency_label,
+        transfer_config=transfer_config,
+        station_config=station_config,
+        osm_roads=args.osm_roads,
+        osm_timestamp=args.osm_timestamp,
     )
     if result is None:
         return 1
@@ -2549,6 +2584,8 @@ def main() -> int:
             extra_metadata=[("variant_requires", ",".join(variant["requires"]))],
             transfer_config=transfer_config,
             station_config=station_config,
+            osm_roads=args.osm_roads,
+            osm_timestamp=args.osm_timestamp,
         ) is None:
             return 1
 
@@ -2595,6 +2632,8 @@ def build_outputs(
     extra_metadata: list[tuple[str, str]] | None = None,
     transfer_config: TransferConfig | None = None,
     station_config: StationConfig | None = None,
+    osm_roads: Path | None = None,
+    osm_timestamp: str = "",
 ) -> tuple[int, int, Path] | None:
     """Convert one GTFS folder into `{output}.sqlite(.zip)` and the normalized `{output}.gtfs.zip`.
 
@@ -2628,6 +2667,7 @@ def build_outputs(
         ("build stop transfers", lambda: build_transfer_tables(connection, transfer_config or TransferConfig()), (ValueError, sqlite3.Error)),
         ("build station groups", lambda: build_station_tables(connection, station_config or StationConfig()), (ValueError, sqlite3.Error)),
         ("build route patterns", lambda: build_pattern_tables(connection), (ValueError, sqlite3.Error)),
+        ("build street anchors", lambda: build_street_anchor_table(connection, osm_roads, osm_timestamp), (OSError, ValueError, sqlite3.Error)),
         # Index builds and the seconds UPDATE leave half-filled pages; VACUUM
         # repacks them and shrinks the download by about 1 MB per pack.
         ("compact database", lambda: connection.execute("VACUUM"), (sqlite3.Error,)),

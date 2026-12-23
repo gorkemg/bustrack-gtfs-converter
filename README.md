@@ -83,7 +83,7 @@ Every generated SQLite database contains an `app_metadata` table. This serves as
 | :--- | :--- |
 | `agency_id` | Unique identifier (e.g., `pvta`, `uta`) to prevent cross-agency data loading. |
 | `build_timestamp` | ISO-8601 timestamp of the conversion process. |
-| `schema_version` | Internal versioning of the database structure. Current version: `1.6` (1.1 canonical route tables, 1.2 opposite-direction stop counterparts, 1.3 integer `arrival_secs`/`departure_secs` in `stop_times`, 1.4 transfer tables, 1.5 station tables, 1.6 route patterns and simplified shapes). Minor versions only add tables or columns; apps check the major version. |
+| `schema_version` | Internal versioning of the database structure. Current version: `1.7` (1.1 canonical route tables, 1.2 opposite-direction stop counterparts, 1.3 integer `arrival_secs`/`departure_secs` in `stop_times`, 1.4 transfer tables, 1.5 station tables, 1.6 route patterns and simplified shapes, 1.7 street anchors for Look Around). Minor versions only add tables or columns; apps check the major version. |
 | `git_commit_sha` | The exact version of the conversion logic used. |
 | `workflow_run_id` | Reference to the GitHub Action run for full traceability. |
 | `feed_start_date` | Commencement date of the GTFS schedule validity. |
@@ -159,6 +159,25 @@ Since `schema_version` `1.6`, every database contains four derived tables that d
 | `shape_simplified` | shape used by a pattern | Google encoded polyline (precision 5) after Douglas-Peucker with 5 m tolerance; the raw `shapes` table stays |
 
 `is_primary` is 1 for exactly one pattern per route and direction: the most trips, ties to the smaller `pattern_id`. A map that draws one line per route and direction can use the primary pattern's shape; short turns are the non-primary patterns, labelled by their `terminal_stop_id`. Which patterns run on a given day comes from `trip_patterns` joined with the calendar. `pattern_id` is `<route_id>:<direction_id>:<hash>` and stays stable while the stop sequence and shape do not change. Measured on the 2026-12-20 packs: PVTA 449 patterns for 123 route directions (R44 outbound 34), UTA 225 for 180; about +0.5 MB (PVTA) and +0.3 MB (UTA) compressed. The tables are additive: apps that check only the major schema version ignore them. Concept: bustrack-iOS `docs/route-line-sheet.md` (E7).
+
+## Street anchors for Look Around (schema 1.7)
+
+Since `schema_version` `1.7`, every database contains `stop_street_anchors` (`scripts/street_anchors.py`): for each stop and station (`location_type` 0, empty or 1) the closest point on the centre line of a drivable OpenStreetMap street, at most 40 m away.
+
+| Column | Meaning |
+| :--- | :--- |
+| `stop_id` | GTFS stop (primary key) |
+| `anchor_lat`, `anchor_lon` | point on the street, WGS84 |
+| `distance_m` | distance from the GTFS stop point, metres |
+| `highway` | OSM street class of that way (`residential`, `service`, `primary`, ...) |
+
+Why: Apple's `MKLookAroundSceneRequest` only searches a few metres around the coordinate it is given, and Look Around is recorded from the street, while GTFS points sit at the curb, in a waiting area or a bus loop. Haigis Mall, Integrative Learning Center and Fine Arts Center (UMass) had no scene at the GTFS point but did 15-50 m away (measured 2026-12-23, bustrack-iOS `docs/look-around.md`). Apps ask at the anchor first and then at the GTFS point. A stop without a row has no drivable street within 40 m.
+
+Drivable means `highway` trunk to residential, `living_street`, `service` and `road` (and their `_link`s); motorways (no stop is on one), parking aisles, driveways, tunnels, `area=yes` and ways closed to cars (`access`/`vehicle`/`motor_vehicle`/`motorcar=no`, the most specific key wins) are left out. Private roads stay in: campus roads are often private, and Apple records some of them.
+
+Rules: anchors come from OSM only. Never derive or correct them from Apple data (probing Look Around around a stop and storing where a scene was found would build a database from Apple map data, which Apple's licence forbids). The table is ODbL data: when it has rows, `app_metadata` carries `street_anchors_license` (`ODbL-1.0`), `street_anchors_attribution` and `street_anchors_osm_timestamp`.
+
+Input: GTFS Sync & Release restores the weekly OSM clip that the MOTIS workflow caches (or downloads the Geofabrik extract when none is cached), keeps the drivable streets with `osmium tags-filter "$(python scripts/street_anchors.py osmium-filter)"`, exports them with `osmium export -f geojsonseq` and passes the file as `convert.py --osm-roads`. Without OSM (local runs, a Geofabrik outage) the table exists but is empty, with a warning; the timetable is never held back. The table is additive: apps that check only the major schema version ignore it.
 
 ## Operations & Maintenance
 
@@ -265,6 +284,7 @@ The pipeline currently validates:
 - non-empty `stops`, `trips`, and `stop_times` tables
 - presence of the derived `canonical_routes` (non-empty) and `canonical_stop_counterparts` tables; an empty counterpart table is allowed because loop-only feeds legitimately produce no counterparts
 - presence of the transfer tables (schema 1.4); release validation also checks their references, distances and roles
+- presence of `stop_street_anchors` (schema 1.7, may be empty); release validation rejects unknown stops, anchors over 40 m away and rows without the ODbL notice
 - release provenance fields in `app_metadata`
 
 ### Backward compatibility with shipped apps
