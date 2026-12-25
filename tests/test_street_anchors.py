@@ -157,7 +157,8 @@ class TableTests(unittest.TestCase):
         self.assertEqual(set(rows), {"curb", "station", "no-type"})
         self.assertEqual(rows["curb"][3], 20.0)
         self.assertEqual(rows["curb"][4], "residential")
-        self.assertEqual(self.counts, {"stops": 4, "anchors": 3, "segments": 1})
+        self.assertEqual(self.counts, {"stops": 4, "anchors": 3, "manual": 0, "segments": 1, "missing": ["far"],
+                                       "override_problems": []})
         metadata = dict(db.execute("SELECT key, value FROM app_metadata"))
         self.assertEqual(metadata["street_anchors_license"], "ODbL-1.0")
         self.assertEqual(metadata["street_anchors_attribution"], "© OpenStreetMap contributors")
@@ -174,6 +175,65 @@ class TableTests(unittest.TestCase):
         db = self.build([STREET])
         sa.build_street_anchors(db, sa.roads_from_features([way([(-200, 3), (200, 3)], highway="service")]))
         self.assertEqual(db.execute(f"SELECT distance_m, highway FROM {sa.TABLE} WHERE stop_id = 'curb'").fetchone(), (3.0, "service"))
+
+
+class OverrideTests(unittest.TestCase):
+    PAYLOAD = {"pvta": [{"stop_id": "far", "lat": at(0, -70)[0], "lon": at(0, -70)[1], "source": "local",
+                         "note": "access road in front of the entrance"}]}
+
+    def test_parse_validates_entries(self) -> None:
+        overrides = sa.parse_overrides(self.PAYLOAD, "pvta")
+        self.assertEqual([o.stop_id for o in overrides], ["far"])
+        self.assertEqual(sa.parse_overrides(self.PAYLOAD, "uta"), [])
+        entry = self.PAYLOAD["pvta"][0]
+        bad = {
+            "apple source": {**entry, "source": "apple"},
+            "no source": {k: v for k, v in entry.items() if k != "source"},
+            "no stop id": {**entry, "stop_id": ""},
+            "text lat": {**entry, "lat": "north"},
+            "outside wgs84": {**entry, "lat": 95.0},
+        }
+        for label, value in bad.items():
+            with self.subTest(label), self.assertRaises(ValueError):
+                sa.parse_overrides({"pvta": [value]}, "pvta")
+        with self.assertRaises(ValueError):
+            sa.parse_overrides({"pvta": [entry, entry]}, "pvta")
+        with self.assertRaises(ValueError):
+            sa.parse_overrides([], "pvta")
+
+    def test_load_overrides_missing_file_is_empty(self) -> None:
+        self.assertEqual(sa.load_overrides(Path("/nonexistent/overrides.json"), "pvta"), [])
+
+    def test_override_adds_or_replaces_anchor_and_reports_problems(self) -> None:
+        db = make_db([stop("far", 0, 0), stop("curb", 0, 100), stop("gone-far", 0, 300)])
+        overrides = sa.parse_overrides({"pvta": [
+            *self.PAYLOAD["pvta"],
+            {"stop_id": "curb", "lat": at(0, 100)[0] + 10 * M_LAT, "lon": at(0, 100)[1], "source": "osm"},
+            {"stop_id": "ghost", "lat": LAT0, "lon": LON0, "source": "aerial"},
+            {"stop_id": "gone-far", "lat": at(0, 150)[0], "lon": at(0, 150)[1], "source": "osm"},
+        ]}, "pvta")
+        street = way([(-200, 120), (200, 120)], highway="residential")
+        counts = sa.build_street_anchors(db, sa.roads_from_features([street]), "", overrides)
+        rows = {row[0]: row for row in db.execute(f"SELECT * FROM {sa.TABLE}")}
+        self.assertEqual(rows["far"][3:], (70.0, "manual"))
+        self.assertEqual(rows["curb"][3:], (10.0, "manual"))  # replaces the computed 20 m anchor
+        self.assertEqual(counts["manual"], 2)
+        self.assertEqual(counts["missing"], ["gone-far"])
+        self.assertEqual(len(counts["override_problems"]), 2)
+        validate_street_anchors(db, "1.7")
+
+    def test_manual_rows_alone_need_no_odbl_notice(self) -> None:
+        db = make_db([stop("far", 0, 0)])
+        sa.build_street_anchors(db, None, "", sa.parse_overrides(self.PAYLOAD, "pvta"))
+        self.assertNotIn("street_anchors_license", dict(db.execute("SELECT key, value FROM app_metadata")))
+        validate_street_anchors(db, "1.7")
+
+    def test_validation_limits_manual_rows_to_100_m(self) -> None:
+        db = make_db([stop("a", 0, 0)])
+        sa.build_street_anchors(db, None)
+        db.execute(f"INSERT INTO {sa.TABLE} VALUES (?, ?, ?, ?, ?)", ("a", *at(0, 120), 120.0, "manual"))
+        with self.assertRaises(ValueError):
+            validate_street_anchors(db, "1.7")
 
 
 class ValidationTests(unittest.TestCase):
@@ -210,3 +270,34 @@ class ValidationTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class RepositoryConfigTests(unittest.TestCase):
+    def test_committed_overrides_parse_for_every_agency(self) -> None:
+        root = Path(__file__).resolve().parent.parent
+        path = root / "config" / "street_anchor_overrides.json"
+        payload = json.loads(path.read_text(encoding="utf-8"))
+        agencies = [entry["id"] for entry in json.loads((root / "config" / "agencies.json").read_text(encoding="utf-8"))]
+        self.assertLessEqual(set(payload), set(agencies))
+        for agency in agencies:
+            sa.load_overrides(path, agency)
+
+
+class SummaryTests(unittest.TestCase):
+    def test_summary_lists_stops_without_anchor(self) -> None:
+        import os
+        from unittest import mock
+
+        from scripts import convert
+
+        db = make_db([stop("curb", 0, 0), stop("far", 0, -60)])
+        db.execute("ALTER TABLE stops ADD COLUMN stop_name TEXT")
+        db.execute("UPDATE stops SET stop_name = 'Fine Arts Center' WHERE stop_id = 'far'")
+        counts = sa.build_street_anchors(db, sa.roads_from_features([STREET]))
+        with tempfile.TemporaryDirectory() as directory:
+            summary = Path(directory) / "summary.md"
+            with mock.patch.dict(os.environ, {"GITHUB_STEP_SUMMARY": str(summary)}):
+                convert.write_street_anchor_summary(db, "pvta", counts)
+            text = summary.read_text(encoding="utf-8")
+        self.assertIn("1 of 2 stops have a street anchor (0 manual); 1 have none.", text)
+        self.assertIn("- `far` Fine Arts Center", text)
