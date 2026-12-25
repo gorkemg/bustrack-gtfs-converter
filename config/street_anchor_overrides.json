@@ -1,4 +1,12 @@
 {
-  "pvta": [],
+  "pvta": [
+    {
+      "stop_id": "71",
+      "lat": 42.38813,
+      "lon": -72.52416,
+      "source": "local",
+      "note": "Fine Arts Center: real shelter on N Pleasant St, about 40 m north-west of the GTFS point (Görkem, 2026-12-25, matches PVTA's bus app)"
+    }
+  ],
   "uta": []
 }

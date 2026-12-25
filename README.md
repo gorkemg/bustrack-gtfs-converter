@@ -177,12 +177,12 @@ Drivable means `highway` trunk to residential, `living_street`, `service` and `r
 
 Rules: anchors come from OSM only. Never derive or correct them from Apple data (probing Look Around around a stop and storing where a scene was found would build a database from Apple map data, which Apple's licence forbids). The table is ODbL data: when it has rows, `app_metadata` carries `street_anchors_license` (`ODbL-1.0`), `street_anchors_attribution` and `street_anchors_osm_timestamp`.
 
-Manual anchors: where Apple has no scene at the computed anchor or the GTFS point (Fine Arts Center), `config/street_anchor_overrides.json` sets the point by hand, per agency and `stop_id`, up to 100 m from the stop; the table then says `highway` = `manual`. Every entry needs `source`: `osm` (a point on an OSM way), `aerial` (public orthophotos such as MassGIS or UGRC) or `local` (own knowledge of the place), plus a `note`. A point read off Apple Maps or found by probing Look Around is not allowed (decision 2026-12-25). Example:
+Manual anchors: where the GTFS point is far from the real stop, so neither it nor its street anchor reaches Apple's imagery (Fine Arts Center: the shelter is about 40 m north-west of the GTFS point), `config/street_anchor_overrides.json` gives the real stop position by hand, per agency and `stop_id`, up to 100 m from the GTFS point. It is snapped to the closest drivable street within 40 m like a GTFS point (used as given when there is none) and stored with `highway` = `manual`. Every entry needs `source`: `osm` (a point on an OSM way), `aerial` (public orthophotos such as MassGIS or UGRC) or `local` (own knowledge of the place, for example where the shelter stands), plus a `note`. A point chosen because Apple Maps shows Look Around there, or found by probing Look Around, is not allowed (decision 2026-12-25). Example:
 
 ```json
 {
   "pvta": [
-    {"stop_id": "71", "lat": 42.38790, "lon": -72.52410, "source": "local", "note": "access road in front of the entrance"}
+    {"stop_id": "71", "lat": 42.38813, "lon": -72.52416, "source": "local", "note": "real shelter on N Pleasant St"}
   ],
   "uta": []
 }

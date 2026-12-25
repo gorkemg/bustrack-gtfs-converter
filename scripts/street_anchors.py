@@ -22,9 +22,11 @@ licence forbids building a database from its map data. OSM ways are our own
 input, so this table is ODbL data; the pack carries the notice in
 app_metadata (`street_anchors_license`, `street_anchors_attribution`).
 
-Manual anchors: where Apple has no scene at the computed anchor (Fine Arts
-Center), `config/street_anchor_overrides.json` sets the point by hand, per
-agency and stop_id, with `highway` "manual" in the table. Every entry names
+Manual anchors: where the GTFS point is far from the real stop (Fine Arts
+Center: the shelter is about 40 m north-west of it), `config/street_anchor_overrides.json`
+gives the real position by hand, per agency and stop_id. Like a GTFS point,
+it is snapped to the closest drivable street within 40 m (or used as given
+when there is none) and stored with `highway` "manual". Every entry names
 its `source`, which must be "osm" (a point on an OSM way), "aerial" (public
 orthophotos such as MassGIS or UGRC) or "local" (own knowledge of the place).
 A point read off Apple Maps or found by probing Look Around is never allowed:
@@ -306,7 +308,9 @@ def build_street_anchors(connection: sqlite3.Connection, roads: Iterable[Road] |
     (overrides that were skipped, with the reason) for the build summary.
     """
     stops = read_stops(connection)
-    index = RoadIndex(roads or (), near=cells_near((lat, lon) for _, lat, lon in stops))
+    overrides = list(overrides)
+    points = [(lat, lon) for _, lat, lon in stops] + [(o.lat, o.lon) for o in overrides]
+    index = RoadIndex(roads or (), near=cells_near(points))
     anchors = {anchor.stop_id: anchor for anchor in compute_anchors(stops, index)}
     computed = len(anchors)
     positions = {stop_id: (lat, lon) for stop_id, lat, lon in stops}
@@ -316,12 +320,17 @@ def build_street_anchors(connection: sqlite3.Connection, roads: Iterable[Road] |
         if position is None:
             problems.append(f"{override.stop_id}: not a stop in this feed")
             continue
-        distance = distance_m(*position, override.lat, override.lon)
-        if distance > MAX_OVERRIDE_DISTANCE_M:
-            problems.append(f"{override.stop_id}: {distance:.0f} m from the stop (limit {MAX_OVERRIDE_DISTANCE_M:.0f} m)")
+        if distance_m(*position, override.lat, override.lon) > MAX_OVERRIDE_DISTANCE_M:
+            problems.append(f"{override.stop_id}: {distance_m(*position, override.lat, override.lon):.0f} m from the stop "
+                            f"(limit {MAX_OVERRIDE_DISTANCE_M:.0f} m)")
             continue
-        anchors[override.stop_id] = Anchor(override.stop_id, round(override.lat, 7), round(override.lon, 7),
-                                           round(distance, 1), MANUAL_HIGHWAY)
+        snapped = index.nearest(override.lat, override.lon)
+        lat, lon = (snapped[0], snapped[1]) if snapped else (override.lat, override.lon)
+        distance = distance_m(*position, lat, lon)
+        if distance > MAX_OVERRIDE_DISTANCE_M:
+            lat, lon, distance = override.lat, override.lon, distance_m(*position, override.lat, override.lon)
+        anchors[override.stop_id] = Anchor(override.stop_id, round(lat, 7), round(lon, 7), round(distance, 1),
+                                           MANUAL_HIGHWAY)
         manual += 1
     with connection:
         create_street_anchor_table(connection)

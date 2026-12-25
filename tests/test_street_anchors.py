@@ -215,8 +215,11 @@ class OverrideTests(unittest.TestCase):
         street = way([(-200, 120), (200, 120)], highway="residential")
         counts = sa.build_street_anchors(db, sa.roads_from_features([street]), "", overrides)
         rows = {row[0]: row for row in db.execute(f"SELECT * FROM {sa.TABLE}")}
-        self.assertEqual(rows["far"][3:], (70.0, "manual"))
-        self.assertEqual(rows["curb"][3:], (10.0, "manual"))  # replaces the computed 20 m anchor
+        self.assertEqual(rows["far"][3:], (70.0, "manual"))  # no street near the given point: used as given
+        # The real stop is 10 m north; snapped to the street 20 m east of it, replacing the computed anchor.
+        self.assertEqual(rows["curb"][4], "manual")
+        self.assertAlmostEqual(rows["curb"][3], math.hypot(10, 20), delta=0.2)
+        self.assertAlmostEqual(rows["curb"][1], at(10, 120)[0], places=6)
         self.assertEqual(counts["manual"], 2)
         self.assertEqual(counts["missing"], ["gone-far"])
         self.assertEqual(len(counts["override_problems"]), 2)
