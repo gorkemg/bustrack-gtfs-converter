@@ -22,8 +22,8 @@ licence forbids building a database from its map data. OSM ways are our own
 input, so this table is ODbL data; the pack carries the notice in
 app_metadata (`street_anchors_license`, `street_anchors_attribution`).
 
-Manual anchors: where the GTFS point is far from the real stop (Fine Arts
-Center: the shelter is about 40 m north-west of it), `config/street_anchor_overrides.json`
+Manual anchors: where a GTFS point is confirmed to be far from the real
+stop, `config/street_anchor_overrides.json`
 gives the real position by hand, per agency and stop_id. Like a GTFS point,
 it is snapped to the closest drivable street within 40 m (or used as given
 when there is none) and stored with `highway` "manual". Every entry names
