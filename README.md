@@ -177,12 +177,12 @@ Drivable means `highway` trunk to residential, `living_street`, `service` and `r
 
 Rules: anchors come from OSM only. Never derive or correct them from Apple data (probing Look Around around a stop and storing where a scene was found would build a database from Apple map data, which Apple's licence forbids). The table is ODbL data: when it has rows, `app_metadata` carries `street_anchors_license` (`ODbL-1.0`), `street_anchors_attribution` and `street_anchors_osm_timestamp`.
 
-Manual anchors: where the GTFS point is far from the real stop, so neither it nor its street anchor reaches Apple's imagery (Fine Arts Center: the shelter is about 40 m north-west of the GTFS point), `config/street_anchor_overrides.json` gives the real stop position by hand, per agency and `stop_id`, up to 100 m from the GTFS point. It is snapped to the closest drivable street within 40 m like a GTFS point (used as given when there is none) and stored with `highway` = `manual`. Every entry needs `source`: `osm` (a point on an OSM way), `aerial` (public orthophotos such as MassGIS or UGRC) or `local` (own knowledge of the place, for example where the shelter stands), plus a `note`. A point chosen because Apple Maps shows Look Around there, or found by probing Look Around, is not allowed (decision 2026-12-25). Example:
+Manual anchors: where a GTFS point is confirmed to be far from the real stop, `config/street_anchor_overrides.json` gives the real stop position by hand, per agency and `stop_id`, up to 100 m from the GTFS point. It is snapped to the closest drivable street within 40 m like a GTFS point (used as given when there is none) and stored with `highway` = `manual`. Every entry needs `source`: `osm` (a point on an OSM way), `aerial` (public orthophotos such as MassGIS or UGRC) or `local` (own knowledge of the place, for example where the shelter stands), plus a `note`. A point chosen because Apple Maps shows Look Around there, or found by probing Look Around, is not allowed (decision 2026-12-25). Example:
 
 ```json
 {
   "pvta": [
-    {"stop_id": "71", "lat": 42.38813, "lon": -72.52416, "source": "local", "note": "real shelter on N Pleasant St"}
+    {"stop_id": "example", "lat": 42.0, "lon": -72.0, "source": "local", "note": "where the shelter stands"}
   ],
   "uta": []
 }
