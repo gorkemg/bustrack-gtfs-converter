@@ -177,6 +177,19 @@ Drivable means `highway` trunk to residential, `living_street`, `service` and `r
 
 Rules: anchors come from OSM only. Never derive or correct them from Apple data (probing Look Around around a stop and storing where a scene was found would build a database from Apple map data, which Apple's licence forbids). The table is ODbL data: when it has rows, `app_metadata` carries `street_anchors_license` (`ODbL-1.0`), `street_anchors_attribution` and `street_anchors_osm_timestamp`.
 
+Manual anchors: where Apple has no scene at the computed anchor or the GTFS point (Fine Arts Center), `config/street_anchor_overrides.json` sets the point by hand, per agency and `stop_id`, up to 100 m from the stop; the table then says `highway` = `manual`. Every entry needs `source`: `osm` (a point on an OSM way), `aerial` (public orthophotos such as MassGIS or UGRC) or `local` (own knowledge of the place), plus a `note`. A point read off Apple Maps or found by probing Look Around is not allowed (decision 2026-12-25). Example:
+
+```json
+{
+  "pvta": [
+    {"stop_id": "71", "lat": 42.38790, "lon": -72.52410, "source": "local", "note": "access road in front of the entrance"}
+  ],
+  "uta": []
+}
+```
+
+Overrides apply at the next pack build (production: *GTFS Sync & Release* with `force_update`). An entry whose stop no longer exists, or that is more than 100 m away, is skipped with a warning. Every build lists the stops without any anchor in the workflow summary ("Street anchors"); new stops show up there and can be checked in the app.
+
 Input: GTFS Sync & Release restores the weekly OSM clip that the MOTIS workflow caches (or downloads the Geofabrik extract when none is cached), keeps the drivable streets with `osmium tags-filter "$(python scripts/street_anchors.py osmium-filter)"`, exports them with `osmium export -f geojsonseq` and passes the file as `convert.py --osm-roads`. Without OSM (local runs, a Geofabrik outage) the table exists but is empty, with a warning; the timetable is never held back. The table is additive: apps that check only the major schema version ignore it.
 
 ## Operations & Maintenance
@@ -284,7 +297,7 @@ The pipeline currently validates:
 - non-empty `stops`, `trips`, and `stop_times` tables
 - presence of the derived `canonical_routes` (non-empty) and `canonical_stop_counterparts` tables; an empty counterpart table is allowed because loop-only feeds legitimately produce no counterparts
 - presence of the transfer tables (schema 1.4); release validation also checks their references, distances and roles
-- presence of `stop_street_anchors` (schema 1.7, may be empty); release validation rejects unknown stops, anchors over 40 m away and rows without the ODbL notice
+- presence of `stop_street_anchors` (schema 1.7, may be empty); release validation rejects unknown stops, computed anchors over 40 m away (manual ones over 100 m) and computed rows without the ODbL notice
 - release provenance fields in `app_metadata`
 
 ### Backward compatibility with shipped apps

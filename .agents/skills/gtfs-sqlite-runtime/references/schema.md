@@ -326,6 +326,7 @@ CREATE TABLE stop_street_anchors (
 
 - One row per stop or station (`location_type` 0, empty or 1) that has a drivable OSM street within 40 m: the closest point on the street's centre line, its distance from the GTFS point and the OSM `highway` class.
 - Purpose: the query point for Apple Look Around (`MKLookAroundSceneRequest` searches only a few metres around its coordinate). Ask at the anchor first, then at `stops.stop_lat/stop_lon`; at most two requests, only on user action.
+- `highway` = `manual`: a hand-set point from `config/street_anchor_overrides.json` (source OSM, aerial imagery or local knowledge, never Apple), up to 100 m from the stop. Clients treat it like any other anchor.
 - No row: no drivable street within 40 m. An empty table: the pack was built without OSM input; fall back to the GTFS point.
 - OSM-derived (ODbL). When rows exist, `app_metadata` has `street_anchors_license`, `street_anchors_attribution` and `street_anchors_osm_timestamp`.
 - Never fill or correct this table from Apple data (Apple's licence forbids a database built from its map data).

@@ -22,6 +22,16 @@ licence forbids building a database from its map data. OSM ways are our own
 input, so this table is ODbL data; the pack carries the notice in
 app_metadata (`street_anchors_license`, `street_anchors_attribution`).
 
+Manual anchors: where Apple has no scene at the computed anchor (Fine Arts
+Center), `config/street_anchor_overrides.json` sets the point by hand, per
+agency and stop_id, with `highway` "manual" in the table. Every entry names
+its `source`, which must be "osm" (a point on an OSM way), "aerial" (public
+orthophotos such as MassGIS or UGRC) or "local" (own knowledge of the place).
+A point read off Apple Maps or found by probing Look Around is never allowed:
+that would again be a database derived from Apple map data. Overrides may be
+up to MAX_OVERRIDE_DISTANCE_M from the stop; an entry whose stop_id is no
+longer in the feed is reported and skipped.
+
 Input: the agency's OSM clip filtered to `w/highway` and exported with
 `osmium export -f geojsonseq` (tags become GeoJSON properties). Without that
 file the table is created empty, so clients see the same schema either way.
@@ -39,6 +49,9 @@ from typing import Iterable, Iterator
 
 TABLE = "stop_street_anchors"
 MAX_DISTANCE_M = 40.0
+MAX_OVERRIDE_DISTANCE_M = 100.0
+MANUAL_HIGHWAY = "manual"
+OVERRIDE_SOURCES = frozenset({"osm", "aerial", "local"})
 LICENSE = "ODbL-1.0"
 ATTRIBUTION = "© OpenStreetMap contributors"
 METRES_PER_DEGREE = 111_320.0
@@ -133,6 +146,58 @@ def load_roads(path: Path) -> Iterator[Road]:
 def osmium_filter() -> str:
     """`osmium tags-filter` expression that keeps only the street classes considered here."""
     return "w/highway=" + ",".join(sorted(DRIVABLE_HIGHWAYS))
+
+
+@dataclass(frozen=True)
+class Override:
+    stop_id: str
+    lat: float
+    lon: float
+    source: str
+    note: str
+
+
+def parse_overrides(payload: object, agency: str) -> list[Override]:
+    """The agency's entries of `config/street_anchor_overrides.json`; raises ValueError on a bad entry."""
+    if not isinstance(payload, dict):
+        raise ValueError("street anchor overrides must be an object keyed by agency id")
+    entries = payload.get(agency, [])
+    if not isinstance(entries, list):
+        raise ValueError(f"street anchor overrides for {agency} must be a list")
+    overrides, seen = [], set()
+    for entry in entries:
+        if not isinstance(entry, dict):
+            raise ValueError(f"{agency}: override entries must be objects")
+        stop_id, source, note = entry.get("stop_id"), entry.get("source"), entry.get("note", "")
+        try:
+            lat, lon = float(entry["lat"]), float(entry["lon"])
+        except (KeyError, TypeError, ValueError) as error:
+            raise ValueError(f"{agency}: override {stop_id!r} needs numeric lat and lon") from error
+        if not isinstance(stop_id, str) or not stop_id:
+            raise ValueError(f"{agency}: override without stop_id")
+        if stop_id in seen:
+            raise ValueError(f"{agency}: duplicate override for stop {stop_id}")
+        if source not in OVERRIDE_SOURCES:
+            raise ValueError(f"{agency}: override {stop_id} has source {source!r}; allowed: {sorted(OVERRIDE_SOURCES)} "
+                             "(never Apple Maps or Look Around)")
+        if not (-90 <= lat <= 90 and -180 <= lon <= 180):
+            raise ValueError(f"{agency}: override {stop_id} is outside WGS84")
+        seen.add(stop_id)
+        overrides.append(Override(stop_id, lat, lon, source, str(note)))
+    return overrides
+
+
+def load_overrides(path: Path, agency: str) -> list[Override]:
+    if not path.is_file():
+        return []
+    return parse_overrides(json.loads(path.read_text(encoding="utf-8")), agency)
+
+
+def distance_m(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
+    """Equirectangular distance; exact enough below a few hundred metres."""
+    dx = (lon2 - lon1) * METRES_PER_DEGREE * math.cos(math.radians((lat1 + lat2) / 2))
+    dy = (lat2 - lat1) * METRES_PER_DEGREE
+    return math.hypot(dx, dy)
 
 
 class RoadIndex:
@@ -234,23 +299,44 @@ def create_street_anchor_table(connection: sqlite3.Connection) -> None:
 
 
 def build_street_anchors(connection: sqlite3.Connection, roads: Iterable[Road] | None,
-                         osm_timestamp: str = "") -> dict[str, int]:
-    """(Re)create the table; `roads=None` means no OSM input, which leaves it empty."""
+                         osm_timestamp: str = "", overrides: Iterable[Override] = ()) -> dict:
+    """(Re)create the table; `roads=None` means no OSM input, which leaves only the overrides.
+
+    Returns counts plus `missing` (stop ids without an anchor) and `override_problems`
+    (overrides that were skipped, with the reason) for the build summary.
+    """
     stops = read_stops(connection)
     index = RoadIndex(roads or (), near=cells_near((lat, lon) for _, lat, lon in stops))
-    anchors = compute_anchors(stops, index)
+    anchors = {anchor.stop_id: anchor for anchor in compute_anchors(stops, index)}
+    computed = len(anchors)
+    positions = {stop_id: (lat, lon) for stop_id, lat, lon in stops}
+    problems, manual = [], 0
+    for override in overrides:
+        position = positions.get(override.stop_id)
+        if position is None:
+            problems.append(f"{override.stop_id}: not a stop in this feed")
+            continue
+        distance = distance_m(*position, override.lat, override.lon)
+        if distance > MAX_OVERRIDE_DISTANCE_M:
+            problems.append(f"{override.stop_id}: {distance:.0f} m from the stop (limit {MAX_OVERRIDE_DISTANCE_M:.0f} m)")
+            continue
+        anchors[override.stop_id] = Anchor(override.stop_id, round(override.lat, 7), round(override.lon, 7),
+                                           round(distance, 1), MANUAL_HIGHWAY)
+        manual += 1
     with connection:
         create_street_anchor_table(connection)
         connection.executemany(
             f"INSERT INTO {TABLE} VALUES (?, ?, ?, ?, ?)",
-            [(a.stop_id, a.lat, a.lon, a.distance_m, a.highway) for a in anchors],
+            [(a.stop_id, a.lat, a.lon, a.distance_m, a.highway) for a in anchors.values()],
         )
-        if anchors:
+        if computed:
             metadata = [("street_anchors_license", LICENSE), ("street_anchors_attribution", ATTRIBUTION)]
             if osm_timestamp:
                 metadata.append(("street_anchors_osm_timestamp", osm_timestamp))
             connection.executemany("INSERT OR REPLACE INTO app_metadata (key, value) VALUES (?, ?)", metadata)
-    return {"stops": len(stops), "anchors": len(anchors), "segments": index.segments}
+    missing = sorted(stop_id for stop_id in positions if stop_id not in anchors)
+    return {"stops": len(stops), "anchors": len(anchors), "manual": manual, "segments": index.segments,
+            "missing": missing, "override_problems": problems}
 
 
 def main() -> int:

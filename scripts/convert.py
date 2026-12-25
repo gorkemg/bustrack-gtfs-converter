@@ -30,13 +30,13 @@ try:  # `python scripts/convert.py` (workflows) and `from scripts import convert
     from stop_transfers import TransferConfig, build_stop_transfers, parse_transfer_config
     from station_groups import StationConfig, build_station_groups, parse_station_config
     from route_patterns import build_route_patterns
-    from street_anchors import TABLE as STREET_ANCHORS_TABLE, build_street_anchors, load_roads
+    from street_anchors import TABLE as STREET_ANCHORS_TABLE, Override, build_street_anchors, load_overrides, load_roads
 except ModuleNotFoundError:  # pragma: no cover
     from scripts.extra_sources import ExtraSource, composite_source_metadata, merge_extra_source, parse_extra_sources, parse_variant
     from scripts.stop_transfers import TransferConfig, build_stop_transfers, parse_transfer_config
     from scripts.station_groups import StationConfig, build_station_groups, parse_station_config
     from scripts.route_patterns import build_route_patterns
-    from scripts.street_anchors import TABLE as STREET_ANCHORS_TABLE, build_street_anchors, load_roads
+    from scripts.street_anchors import TABLE as STREET_ANCHORS_TABLE, Override, build_street_anchors, load_overrides, load_roads
 
 
 LOGGER = logging.getLogger("gtfs_converter")
@@ -137,6 +137,10 @@ def get_repo_root() -> Path:
 
 def get_agencies_config_path() -> Path:
     return get_repo_root() / "config" / "agencies.json"
+
+
+def get_street_anchor_overrides_path() -> Path:
+    return get_repo_root() / "config" / "street_anchor_overrides.json"
 
 
 def get_release_cache_path() -> Path:
@@ -2354,17 +2358,57 @@ def build_pattern_tables(connection: sqlite3.Connection) -> None:
     )
 
 
-def build_street_anchor_table(connection: sqlite3.Connection, osm_roads: Path | None, osm_timestamp: str) -> None:
+def build_street_anchor_table(
+    connection: sqlite3.Connection,
+    osm_roads: Path | None,
+    osm_timestamp: str,
+    overrides: list[Override] | None = None,
+    summary_label: str = "",
+) -> None:
     """Schema 1.7 street anchors; see scripts/street_anchors.py for the rules."""
     if osm_roads is None:
-        LOGGER.warning("No OSM roads given (--osm-roads); stop_street_anchors stays empty")
-    counts = build_street_anchors(connection, load_roads(osm_roads) if osm_roads else None, osm_timestamp)
+        LOGGER.warning("No OSM roads given (--osm-roads); stop_street_anchors has only manual anchors")
+    counts = build_street_anchors(
+        connection, load_roads(osm_roads) if osm_roads else None, osm_timestamp, overrides or ()
+    )
     LOGGER.info(
-        "Created street anchors: %d of %d stops (%d OSM street segments near stops)",
+        "Created street anchors: %d of %d stops (%d manual; %d OSM street segments near stops)",
         counts["anchors"],
         counts["stops"],
+        counts["manual"],
         counts["segments"],
     )
+    for problem in counts["override_problems"]:
+        LOGGER.warning("Skipped street anchor override %s", problem)
+    if osm_roads is not None:
+        write_street_anchor_summary(connection, summary_label, counts)
+
+
+def write_street_anchor_summary(connection: sqlite3.Connection, label: str, counts: dict) -> None:
+    """Stops without an anchor (no drivable street within 40 m, no override) for the workflow summary.
+
+    New stops show up here, so someone can check them in the app and add an
+    override from OSM, aerial imagery or local knowledge if Look Around stays empty.
+    """
+    names = dict(connection.execute("SELECT stop_id, stop_name FROM stops"))
+    missing = counts["missing"]
+    lines = [
+        f"### Street anchors {label}".rstrip(),
+        "",
+        f"{counts['anchors']} of {counts['stops']} stops have a street anchor ({counts['manual']} manual); "
+        f"{len(missing)} have none.",
+    ]
+    if missing:
+        lines += ["", "<details><summary>Stops without a street anchor</summary>", ""]
+        lines += [f"- `{stop_id}` {names.get(stop_id) or ''}".rstrip() for stop_id in missing]
+        lines += ["", "</details>"]
+    lines += [f"- Skipped override {problem}" for problem in counts["override_problems"]]
+    text = "\n".join(lines) + "\n"
+    LOGGER.info("Stops without a street anchor: %s", ", ".join(missing) or "none")
+    summary = os.environ.get("GITHUB_STEP_SUMMARY")
+    if summary:
+        with open(summary, "a", encoding="utf-8") as handle:
+            handle.write(text + "\n")
 
 
 def parse_args() -> argparse.Namespace:
@@ -2532,6 +2576,11 @@ def main() -> int:
     if args.osm_roads and not args.osm_roads.is_file():
         LOGGER.error("OSM roads file does not exist: %s", args.osm_roads)
         return 1
+    try:
+        anchor_overrides = load_overrides(get_street_anchor_overrides_path(), args.agency or input_path.name)
+    except (OSError, ValueError) as error:
+        LOGGER.error("Invalid street anchor overrides: %s", error)
+        return 1
 
     if should_download:
         try:
@@ -2570,6 +2619,7 @@ def main() -> int:
         station_config=station_config,
         osm_roads=args.osm_roads,
         osm_timestamp=args.osm_timestamp,
+        anchor_overrides=anchor_overrides,
     )
     if result is None:
         return 1
@@ -2586,6 +2636,7 @@ def main() -> int:
             station_config=station_config,
             osm_roads=args.osm_roads,
             osm_timestamp=args.osm_timestamp,
+            anchor_overrides=anchor_overrides,
         ) is None:
             return 1
 
@@ -2634,6 +2685,7 @@ def build_outputs(
     station_config: StationConfig | None = None,
     osm_roads: Path | None = None,
     osm_timestamp: str = "",
+    anchor_overrides: list[Override] | None = None,
 ) -> tuple[int, int, Path] | None:
     """Convert one GTFS folder into `{output}.sqlite(.zip)` and the normalized `{output}.gtfs.zip`.
 
@@ -2667,7 +2719,7 @@ def build_outputs(
         ("build stop transfers", lambda: build_transfer_tables(connection, transfer_config or TransferConfig()), (ValueError, sqlite3.Error)),
         ("build station groups", lambda: build_station_tables(connection, station_config or StationConfig()), (ValueError, sqlite3.Error)),
         ("build route patterns", lambda: build_pattern_tables(connection), (ValueError, sqlite3.Error)),
-        ("build street anchors", lambda: build_street_anchor_table(connection, osm_roads, osm_timestamp), (OSError, ValueError, sqlite3.Error)),
+        ("build street anchors", lambda: build_street_anchor_table(connection, osm_roads, osm_timestamp, anchor_overrides, output_path.stem), (OSError, ValueError, sqlite3.Error)),
         # Index builds and the seconds UPDATE leave half-filled pages; VACUUM
         # repacks them and shrinks the download by about 1 MB per pack.
         ("compact database", lambda: connection.execute("VACUUM"), (sqlite3.Error,)),
