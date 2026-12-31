@@ -378,7 +378,7 @@ jobs:
             scripts/publish_streets.sh "${agency}${suffix}" "$agency" "streets/${agency}.tar.xz" "$MOTIS_VERSION" "$unpacked" "$osm_ts"
           done
 
-      # Authoritative address points (scripts/address_points.py: MassGIS, UGRC) fill in the house numbers OSM
+      # Authoritative address points (scripts/address_points.py: MassGIS, UGRC, Madison) fill in the house numbers OSM
       # lacks. Fetched once a week like the OSM clips; if a state server is down, last week's points (or none)
       # are used and the pack's attribution follows what it actually contains.
       - name: Restore Address Points
