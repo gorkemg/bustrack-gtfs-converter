@@ -436,8 +436,10 @@ jobs:
             fi
             python scripts/places_pack.py coverage --agency "$agency" --gtfs "build/${agency}.gtfs.zip"
             osmium tags-filter --overwrite "$area" \
-              nwr/addr:housenumber nwr/place w/highway nwr/name -o "$dir/features.osm.pbf"
-            osmium export --overwrite -f geojsonseq "$dir/features.osm.pbf" -o "$dir/features.geojsonseq"
+              nwr/addr:housenumber nwr/place w/highway nwr/name n/entrance -o "$dir/features.osm.pbf"
+            # type_id ids ("w123") let config/campus/{agency}.json name a building's outline.
+            osmium export --overwrite -f geojsonseq --add-unique-id=type_id "$dir/features.osm.pbf" \
+              -o "$dir/features.geojsonseq"
             osmium tags-filter --overwrite "$area" r/boundary=administrative -o "$dir/boundaries.osm.pbf"
             osmium export --overwrite -f geojsonseq --geometry-types polygon "$dir/boundaries.osm.pbf" \
               -o "$dir/boundaries.geojsonseq"
@@ -447,8 +449,10 @@ jobs:
             if [ -n "$source" ] && [ -s "address-points/${agency}.geojsonseq" ]; then
               points=(--addresses "address-points/${agency}.geojsonseq" --address-source "$source")
             fi
+            campus=()
+            if [ -f "config/campus/${agency}.json" ]; then campus=(--campus "config/campus/${agency}.json"); fi
             python scripts/places_pack.py build --agency "$agency" --features "$dir/features.geojsonseq" \
-              --boundaries "$dir/boundaries.geojsonseq" --osm-timestamp "$osm_ts" "${points[@]}" "${core[@]}" \
+              --boundaries "$dir/boundaries.geojsonseq" --osm-timestamp "$osm_ts" "${points[@]}" "${core[@]}" "${campus[@]}" \
               --out "$dir/pack/places.sqlite" | tee -a "$GITHUB_STEP_SUMMARY"
             used=$(python scripts/places_pack.py copyright --pack "$dir/pack/places.sqlite" --out "$dir/pack/COPYRIGHT.txt")
             unpacked=$(du -sb "$dir/pack" | cut -f1)
