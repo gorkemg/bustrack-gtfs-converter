@@ -130,7 +130,8 @@ class CampusBuildingsTests(unittest.TestCase):
         stats = pp.build(self.work / "features.geojsonseq", None, out, "pvta", "", NOW,
                          campus=campus_file(self.work))
         db = sqlite3.connect(out)
-        self.assertEqual(db.execute("SELECT value FROM meta WHERE key = 'campus_schema'").fetchone(), ("2",))
+        self.assertEqual(db.execute("SELECT value FROM meta WHERE key = 'campus_schema'").fetchone(), ("1",))
+        self.assertEqual(db.execute("SELECT value FROM meta WHERE key = 'campus_crowd'").fetchone(), ("1",))
         rows = db.execute("""SELECT e.search, b.building FROM entry e LEFT JOIN entry_building b ON b.entry = e.id
                              WHERE e.name = 'Research Tower' ORDER BY e.id""").fetchall()
         mapped = sorted(search for search, building in rows if building == "test-u:tow")

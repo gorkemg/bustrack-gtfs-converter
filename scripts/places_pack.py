@@ -46,7 +46,8 @@ first, so "12 main" reads only the streets that have a 12; `cell` is
 floor(lat / 1000) * 1000000 + floor(lon / 1000) (about 100 m) for reverse
 geocoding.
 
-With a campus file (scripts/campus_buildings.py; meta `campus_schema` 2, 1 before the `crowd` column) the pack adds, without
+With a campus file (scripts/campus_buildings.py; meta `campus_schema` 1, and `campus_crowd` 1 for the
+entrance column `crowd`, which readers that do not know it simply never select) the pack adds, without
 changing anything above, so apps that do not know them keep working:
 
     building(id TEXT PRIMARY KEY, campus, campus_name, name, codes, lat, lon, status, osm, source, checked)
@@ -87,7 +88,8 @@ except ImportError:  # run as `python scripts/places_pack.py`
     from streets_pack import ATTRIBUTION, COPYRIGHT, LICENSE, sha256_of
 
 SCHEMA_VERSION = 1
-CAMPUS_SCHEMA_VERSION = 2  # building/entrance/entry_building tables (2: entrance.crowd); absent without a campus file
+CAMPUS_SCHEMA_VERSION = 1  # building/entrance/entry_building tables; absent in packs without a campus file
+CAMPUS_CROWD_VERSION = 1  # meta campus_crowd: entrance.crowd exists (an additive column, schema stays 1)
 CAMPUS_BUILDING_WEIGHT = 0.6
 OUTSIDE_CORE_WEIGHT = 0.5  # weight factor for entries beyond the routing area (see build)
 POINT_DUPLICATE_DEGREES = 0.0015  # ~170 m: an address point this close to OSM's same number and street is that house
@@ -576,6 +578,7 @@ def build(features: Path, boundaries_path: Path | None, out: Path, agency: str, 
             CREATE TABLE entry_building(entry INTEGER PRIMARY KEY, building TEXT);
         """)
         db.execute("INSERT INTO meta VALUES ('campus_schema', ?)", (str(CAMPUS_SCHEMA_VERSION),))
+        db.execute("INSERT INTO meta VALUES ('campus_crowd', ?)", (str(CAMPUS_CROWD_VERSION),))
     for b in buildings:
         city = city_of(b.lat, b.lon, None)
         detail = ", ".join(x for x in (b.address, city) if x) or None
