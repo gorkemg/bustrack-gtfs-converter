@@ -39,8 +39,8 @@ until that day (temporary construction). No path inside a building is ever inven
 point on the outline and the route ends there.
 
 A building's `status` sums this up for the app: `checked` (a routable door verified desk or
-field), `mapped` (only OSM doors, at least one routable and connected), `missing` (nothing
-routable: the app routes to the outline's nearest path and says so).
+field), `mapped` (only unchecked OSM doors, at least one routable), `missing` (nothing routable: the
+app routes to the building's position and says the door is unknown).
 """
 
 from __future__ import annotations
@@ -100,7 +100,7 @@ class Building:
         routable = [e for e in self.entrances if e.routable]
         if any(e.verified in ("desk", "field") for e in routable):
             return "checked"
-        if any(e.connected for e in routable):
+        if routable:
             return "mapped"
         return "missing"
 
@@ -148,6 +148,14 @@ def vertex_key(lat: float, lon: float) -> tuple[int, int]:
     return round(lat * 10_000_000), round(lon * 10_000_000)
 
 
+def osm_id(fid: str | None) -> str | None:
+    """osmium's type_id for an area ("a" + 2 * way id, or 2 * relation id + 1) as the OSM object: "w123"."""
+    if fid and fid.startswith("a") and fid[1:].isdigit():
+        n = int(fid[1:])
+        return f"w{n // 2}" if n % 2 == 0 else f"r{(n - 1) // 2}"
+    return fid
+
+
 def load_config(path: Path) -> list[Building]:
     """Buildings of an agency's campus file; no file means no campus."""
     if not path.is_file():
@@ -192,7 +200,7 @@ def resolve(buildings: list[Building], features, today: date) -> list[Building]:
     walkable: set[tuple[int, int]] = set()
     for fid, tags, geometry in features:
         if tags.get("building") and geometry["type"] in ("Polygon", "MultiPolygon"):
-            outlines.append((fid, tags, geometry))
+            outlines.append((osm_id(fid), tags, geometry))
         if tags.get("entrance") and geometry["type"] == "Point":
             lon, lat = geometry["coordinates"][:2]
             entrances.append((fid, tags, lat, lon))
