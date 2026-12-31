@@ -1,0 +1,28 @@
+# Temporary: extracts OSM buildings and entrances around UMass Amherst for C1 research. Removed before merge.
+name: tmp campus OSM probe
+on:
+  push:
+    branches: [feature/project-thread-1hz5hc]
+    paths: [.github/workflows/tmp-campus-osm-probe.yml]
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    steps:
+      - run: sudo apt-get install -y -qq osmium-tool
+      - run: |
+          curl --fail --retry 4 --retry-delay 15 -sS -o ma.osm.pbf https://download.geofabrik.de/north-america/us/massachusetts-latest.osm.pbf
+          osmium extract -b -72.540,42.380,-72.515,42.400 --strategy complete_ways ma.osm.pbf -o campus.osm.pbf
+          osmium fileinfo -e -g data.timestamp.last campus.osm.pbf > timestamp.txt
+          osmium export -f geojsonseq --add-unique-id=type_id campus.osm.pbf -o campus.geojsonseq
+          osmium cat campus.osm.pbf -o campus.osm
+          ls -la
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: campus-osm
+          path: |
+            campus.geojsonseq
+            campus.osm
+            timestamp.txt
+          retention-days: 3
