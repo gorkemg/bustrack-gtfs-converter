@@ -53,5 +53,17 @@
     "stations": {
       "infer": true
     }
+  },
+  {
+    "id": "madison",
+    "url": "https://transitdata.cityofmadison.com/GTFS/mmt_gtfs.zip",
+    "fallback_urls": [
+      "https://files.mobilitydatabase.org/mdb-394/latest.zip"
+    ],
+    "transfers": {
+      "exclude_routes": [
+        "6[0-4]"
+      ]
+    }
   }
 ]

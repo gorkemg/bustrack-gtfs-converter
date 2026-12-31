@@ -120,7 +120,7 @@ class MotisUpdateTests(unittest.TestCase):
     def test_build_info_carries_smoke_trips(self) -> None:
         config = motis_build.load_routing_config()
         info = motis_build.build_info(config, {}, "production", datetime(2026, 11, 12, tzinfo=timezone.utc))
-        self.assertEqual(sorted(info["smoke_trips"]), sorted(a["id"] for a in config["agencies"]))
+        self.assertEqual(sorted(info["smoke_trips"]), sorted(a["id"] for a in motis_build.server_agencies(config)))
         url = motis_update.plan_url("http://127.0.0.1:8081", [1.0, 2.0], [3.0, 4.0], datetime(2026, 11, 12, tzinfo=timezone.utc))
         self.assertTrue(url.startswith("http://127.0.0.1:8081/api/v6/plan?fromPlace=1.0%2C2.0"))
 

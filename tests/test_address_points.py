@@ -144,6 +144,8 @@ class AddressPointsTests(unittest.TestCase):
         sources = {a["id"]: a["address_points"]["source"] for a in agencies if "address_points" in a}
         self.assertEqual(sources, {"pvta": "massgis", "uta": "ugrc"})
         for agency in agencies:
+            if "address_points" not in agency:
+                continue  # house numbers from OSM only (Madison)
             config = agency["address_points"]
             self.assertTrue(config["service"].startswith("https://") and config["service"].endswith("/0"))
             self.assertTrue(config.get("bbox_filter") or config.get("where"), agency["id"])  # never the whole state

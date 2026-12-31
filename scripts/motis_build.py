@@ -56,7 +56,17 @@ def validate_routing_config(config: dict) -> None:
         for url in agency.get("realtime", []):
             if not str(url).startswith("https://"):
                 raise ValueError(f"{agency_id}: realtime URLs must be https")
+        if not isinstance(agency.get("shared_dataset", True), bool):
+            raise ValueError(f"{agency_id}: shared_dataset must be true or false")
         ZoneInfo(agency.get("timezone", ""))
+    if not server_agencies(config):
+        raise ValueError("routing config needs an agency in the shared dataset")
+
+
+def server_agencies(config: dict) -> list[dict]:
+    """Agencies in the shared MOTIS dataset. `"shared_dataset": false` leaves one out: it still gets clips, street
+    and places packs, but the shared routing server has no memory for its timetable (planned: a dataset of its own)."""
+    return [agency for agency in config["agencies"] if agency.get("shared_dataset", True)]
 
 
 def yaml_quote(value: str) -> str:
@@ -75,7 +85,7 @@ def render_motis_config(config: dict, osm_file: str = "merged.osm.pbf") -> str:
         "  first_day: TODAY",
         "  datasets:",
     ]
-    for agency in config["agencies"]:
+    for agency in server_agencies(config):
         agency_id = agency["id"]
         lines.append(f"    {agency_id}:")
         lines.append(f"      path: {yaml_quote(agency_id + '.gtfs.zip')}")
@@ -177,7 +187,7 @@ def build_info(config: dict, inputs: dict[str, Path], channel: str, now: datetim
         "built_at": now.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "motis_version": config["motis"]["version"],
         "motis_sha256": config["motis"].get("sha256", ""),
-        "agencies": [agency["id"] for agency in config["agencies"]],
+        "agencies": [agency["id"] for agency in server_agencies(config)],
         # The routing server repeats the CI smoke test before it swaps.
         "smoke_trips": {
             agency["id"]: {
@@ -185,7 +195,7 @@ def build_info(config: dict, inputs: dict[str, Path], channel: str, now: datetim
                 "from": agency["smoke_trip"]["from"],
                 "to": agency["smoke_trip"]["to"],
             }
-            for agency in config["agencies"]
+            for agency in server_agencies(config)
         },
         "inputs": {name: file_sha256(path) for name, path in sorted(inputs.items())},
     }
@@ -229,12 +239,17 @@ def cmd_clip_commands(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_server_clips(args: argparse.Namespace) -> int:
+    print(" ".join(f"osm/{agency['id']}-clip.osm.pbf" for agency in server_agencies(load_routing_config(args.routing))))
+    return 0
+
+
 def cmd_smoke(args: argparse.Namespace) -> int:
     config = load_routing_config(args.routing)
     wait_for_server(args.base_url, args.timeout)
     now = datetime.now(timezone.utc)
     failures = []
-    for agency in config["agencies"]:
+    for agency in server_agencies(config):
         trip = agency.get("smoke_trip")
         if not trip:
             continue
@@ -313,6 +328,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p_clip.set_defaults(func=cmd_clip_commands)
     p_key = sub.add_parser("osm-cache-key", help="print the cache key part of the OSM clips")
     p_key.set_defaults(func=cmd_osm_cache_key)
+    p_server = sub.add_parser("server-clips", help="print the OSM clips merged into the shared dataset")
+    p_server.set_defaults(func=cmd_server_clips)
     p_smoke = sub.add_parser("smoke", help="query a running MOTIS server")
     p_smoke.add_argument("--base-url", default="http://127.0.0.1:8080")
     p_smoke.add_argument("--timeout", type=float, default=120)

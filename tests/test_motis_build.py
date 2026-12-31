@@ -21,6 +21,21 @@ class MotisBuildTests(unittest.TestCase):
             sorted(agency["id"] for agency in self.config["agencies"]),
         )
 
+    def test_agencies_outside_the_shared_dataset_get_clips_but_no_server_data(self) -> None:
+        self.assertEqual([a["id"] for a in motis_build.server_agencies(self.config)], ["pvta", "uta"])
+        self.assertNotIn("madison", motis_build.render_motis_config(self.config))
+        info = motis_build.build_info(self.config, {}, "beta", datetime(2026, 12, 31, tzinfo=timezone.utc))
+        self.assertEqual(info["agencies"], ["pvta", "uta"])
+        self.assertNotIn("madison", info["smoke_trips"])
+        self.assertTrue(any("madison-clip" in command[-1] for command in motis_build.osm_clip_commands(self.config)))
+        workflow = (motis_build.REPO_ROOT / ".github" / "workflows" / "motis-data.yml").read_text(encoding="utf-8")
+        self.assertIn("motis_build.py server-clips", workflow)
+        self.assertNotIn("osmium merge --overwrite osm/*-clip.osm.pbf", workflow)
+        broken = copy.deepcopy(self.config)
+        broken["agencies"][0]["shared_dataset"] = "no"
+        with self.assertRaises(ValueError):
+            motis_build.validate_routing_config(broken)
+
     def test_gtfs_asset_picks_the_current_variant_feed(self) -> None:
         def feed(channel, plain, variant=None):
             entry = {"channel": channel, "assets": {"gtfs": {"name": plain}}}
@@ -68,7 +83,8 @@ class MotisBuildTests(unittest.TestCase):
     def test_places_clip_only_where_places_bbox_is_wider(self) -> None:
         commands = motis_build.osm_clip_commands(self.config)
         outputs = [c[-1] for c in commands]
-        self.assertEqual(outputs, ["osm/pvta-clip.osm.pbf", "osm/pvta-places.osm.pbf", "osm/uta-clip.osm.pbf"])
+        self.assertEqual(outputs, ["osm/pvta-clip.osm.pbf", "osm/pvta-places.osm.pbf", "osm/uta-clip.osm.pbf",
+                                   "osm/madison-clip.osm.pbf"])
         self.assertIn("-73.3997,41.8675,-71.6493,42.6538", commands[1])
         self.assertEqual(commands[1][-3], "osm/pvta-source.osm.pbf")
         wider = copy.deepcopy(self.config)
