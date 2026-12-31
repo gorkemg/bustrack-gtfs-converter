@@ -18,11 +18,9 @@ jobs:
           osmium export -f geojsonseq --add-unique-id=type_id campus.osm.pbf -o campus.geojsonseq
           osmium cat campus.osm.pbf -o campus.osm
           ls -la; head -c 300 ma.osm.pbf | file - || true
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        with:
-          name: campus-osm
-          path: |
-            campus.geojsonseq
-            campus.osm
-            timestamp.txt
-          retention-days: 3
+      - run: |
+          osmium extract -b -72.5315,42.3890,-72.5225,42.3965 --strategy complete_ways ma.osm.pbf -o core.osm.pbf
+          echo "=== ENTRANCES"; osmium tags-filter -R core.osm.pbf n/entrance n/door -o e.osm.pbf; osmium cat e.osm.pbf -f opl
+          echo "=== BUILDINGS"; osmium tags-filter -R core.osm.pbf wr/building -o b.osm.pbf; osmium cat b.osm.pbf -f opl | grep -v "^n"
+          echo "=== HIGHWAYS"; osmium tags-filter -R core.osm.pbf w/highway -o h.osm.pbf; osmium cat h.osm.pbf -f opl | grep "^w"
+          echo "=== NODES"; osmium cat core.osm.pbf -f opl -t node | cut -d' ' -f1,8,9
