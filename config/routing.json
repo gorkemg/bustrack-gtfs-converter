@@ -50,7 +50,12 @@
       "realtime": [
         "https://metromap.cityofmadison.com/gtfsrt/trips",
         "https://metromap.cityofmadison.com/gtfsrt/alerts"
-      ]
+      ],
+      "address_points": {
+        "source": "madison",
+        "service": "https://maps.cityofmadison.com/arcgis/rest/services/Public/OPEN_DATA/MapServer/20",
+        "bbox_filter": true
+      }
     }
   ]
 }

@@ -62,6 +62,14 @@ class AddressPointsTests(unittest.TestCase):
                          ("12B", "Main Street", None))
         self.assertIsNone(ap.ugrc_record({"AddNum": "", "StreetName": "MAIN"}))
 
+    def test_madison_records_have_integers_and_mixed_case(self) -> None:
+        self.assertEqual(ap.madison_record({"HouseNbr": 7718, "StreetDir": "", "StreetName": "Gray Fox",
+                                            "StreetType": "Trl", "ZipCode": 53717}), ("7718", "Gray Fox Trail", "53717"))
+        self.assertEqual(ap.madison_record({"HouseNbr": 2, "StreetDir": "S", "StreetName": "McKenna",
+                                            "StreetType": "Blvd", "ZipCode": None}), ("2", "South McKenna Boulevard", None))
+        self.assertIsNone(ap.madison_record({"HouseNbr": 0, "StreetName": "Main", "StreetType": "St"}))
+        self.assertIsNone(ap.madison_record({"HouseNbr": 5, "StreetName": None}))
+
     def test_queries_ask_for_ids_then_id_ranges_and_filter_the_box_only_when_asked(self) -> None:
         def params(url: str) -> dict:
             return urllib.parse.parse_qs(urllib.parse.urlparse(url).query)
@@ -141,18 +149,17 @@ class AddressPointsTests(unittest.TestCase):
 
     def test_routing_config_names_a_known_source_for_each_agency(self) -> None:
         agencies = json.loads((ROOT / "config" / "routing.json").read_text(encoding="utf-8"))["agencies"]
-        sources = {a["id"]: a["address_points"]["source"] for a in agencies if "address_points" in a}
-        self.assertEqual(sources, {"pvta": "massgis", "uta": "ugrc"})
+        sources = {a["id"]: a["address_points"]["source"] for a in agencies}
+        self.assertEqual(sources, {"pvta": "massgis", "uta": "ugrc", "madison": "madison"})
         for agency in agencies:
-            if "address_points" not in agency:
-                continue  # house numbers from OSM only (Madison)
             config = agency["address_points"]
-            self.assertTrue(config["service"].startswith("https://") and config["service"].endswith("/0"))
+            self.assertTrue(config["service"].startswith("https://") and re.search(r"/\d+$", config["service"]))
             self.assertTrue(config.get("bbox_filter") or config.get("where"), agency["id"])  # never the whole state
 
     def test_every_source_carries_its_terms(self) -> None:
         for name, source in ap.SOURCES.items():
-            self.assertIn(source["license"], ("CC-BY-4.0", "LicenseRef-MassGIS-Public-Records"), name)
+            self.assertIn(source["license"], ("CC-BY-4.0", "LicenseRef-MassGIS-Public-Records",
+                                              "LicenseRef-Madison-Open-Data"), name)
             self.assertTrue(source["copyright"].endswith("\n"), name)
         ugrc = ap.SOURCES["ugrc"]["copyright"]
         self.assertIn("https://creativecommons.org/licenses/by/4.0/", ugrc)  # CC BY 4.0: link, changes, disclaimer

@@ -1,10 +1,12 @@
 """Authoritative address points for the places packs.
 
-OpenStreetMap misses house numbers in many towns; the states publish complete
-address point layers (built for Next Generation 911) as ArcGIS services:
+OpenStreetMap misses house numbers in many towns; states and cities publish
+complete address point layers as ArcGIS services:
 
     massgis  MassGIS Master Address Points, Massachusetts (weekly)
     ugrc     UGRC Utah Address Points, CC BY 4.0 (monthly in populous counties)
+    madison  City of Madison Address Points, open data (city only; points sit at
+             the centre of the tax parcel, so OSM's positions stay preferred)
 
 `fetch` pages through an agency's layer (`address_points` in
 config/routing.json) by OBJECTID ranges, keeps the points inside the agency's
@@ -38,6 +40,7 @@ STREET_TYPES = {
     "ter": "Terrace", "sq": "Square", "trl": "Trail", "cv": "Cove", "aly": "Alley", "way": "Way",
     "expy": "Expressway", "fwy": "Freeway", "loop": "Loop", "run": "Run", "row": "Row", "xing": "Crossing",
     "hts": "Heights", "pt": "Point", "plz": "Plaza", "rdg": "Ridge", "holw": "Hollow", "cres": "Crescent",
+    "bnd": "Bend", "gln": "Glen", "grn": "Green", "trce": "Trace", "vw": "View",
 }
 SOURCES = {
     "massgis": {
@@ -67,6 +70,20 @@ SOURCES = {
             "https://gis.utah.gov/products/sgid/location/address-points/\n"
         ),
     },
+    "madison": {
+        "fields": "HouseNbr,StreetDir,StreetName,StreetType,ZipCode",
+        "attribution": "Address points: City of Madison, Wisconsin",
+        "license": "LicenseRef-Madison-Open-Data",
+        "copyright": (
+            "Address points: Address Points (Assessor Property Information), City of Madison Assessor's Office.\n"
+            "Public data set under the City's open data ordinance (Madison General Ordinances, Sec. 3.72), which\n"
+            "makes public data sets available without license requirement or restrictions on their use.\n"
+            "Changes: filtered to the agency area, street names spelled out, units of one building merged.\n"
+            "Provided for informational purposes. The City of Madison does not warrant completeness, accuracy or\n"
+            "fitness for a particular purpose and is not liable for applications that use the data.\n"
+            "https://www.cityofmadison.com/policy/data\n"
+        ),
+    },
 }
 
 
@@ -76,14 +93,14 @@ def word(text: str) -> str:
         if text[:1].isalpha() else text.lower()
 
 
-def street_name(text: str) -> str:
+def street_name(text: str, keep_case: bool = False) -> str:
     """Display form: 'N PLEASANT ST' -> 'North Pleasant Street', 'W 700 S' -> 'West 700 South'.
     Only a leading or trailing direction and a trailing street type are spelled out ('ST GEORGE BLVD'
-    keeps its 'St')."""
+    keeps its 'St'). `keep_case` is for sources in mixed case ('McKenna Blvd')."""
     tokens = text.split()
     if not tokens:
         return ""
-    out = [word(t) for t in tokens]
+    out = list(tokens) if keep_case else [word(t) for t in tokens]
     lower = [t.lower().rstrip(".") for t in tokens]
     if len(tokens) > 1 and lower[0] in DIRECTIONS:
         out[0] = DIRECTIONS[lower[0]]
@@ -111,11 +128,21 @@ def ugrc_record(a: dict) -> tuple[str, str, str | None] | None:
     return number, street_name(" ".join(p for p in parts if p)), (a.get("ZipCode") or "").strip()[:5] or None
 
 
-RECORDS = {"massgis": massgis_record, "ugrc": ugrc_record}
+def madison_record(a: dict) -> tuple[str, str, str | None] | None:
+    number = a.get("HouseNbr")  # an integer, like the ZIP code
+    parts = [(a.get(k) or "").strip() for k in ("StreetDir", "StreetName", "StreetType")]
+    if not number or not parts[1]:
+        return None
+    postcode = str(a.get("ZipCode") or "")
+    return (str(number), street_name(" ".join(p for p in parts if p), keep_case=True),
+            postcode if len(postcode) == 5 else None)
+
+
+RECORDS = {"massgis": massgis_record, "ugrc": ugrc_record, "madison": madison_record}
 
 
 def query_url(service: str, where: str, bbox: list[float] | None = None, **params) -> str:
-    """`bbox` filters on the server (MassGIS); services that refuse spatial queries (UGRC's hosted layer)
+    """`bbox` filters on the server (MassGIS, Madison); services that refuse spatial queries (UGRC's hosted layer)
     narrow `where` instead (counties) and are clipped here."""
     query = {"where": where, "f": "json", **params}
     if bbox:
