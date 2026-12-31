@@ -131,6 +131,7 @@ class CampusBuildingsTests(unittest.TestCase):
                          campus=campus_file(self.work))
         db = sqlite3.connect(out)
         self.assertEqual(db.execute("SELECT value FROM meta WHERE key = 'campus_schema'").fetchone(), ("1",))
+        self.assertEqual(db.execute("SELECT value FROM meta WHERE key = 'campus_crowd'").fetchone(), ("1",))
         rows = db.execute("""SELECT e.search, b.building FROM entry e LEFT JOIN entry_building b ON b.entry = e.id
                              WHERE e.name = 'Research Tower' ORDER BY e.id""").fetchall()
         mapped = sorted(search for search, building in rows if building == "test-u:tow")
@@ -146,6 +147,39 @@ class CampusBuildingsTests(unittest.TestCase):
         self.assertEqual(stats["campus"]["folded_osm_entries"], 3)  # outline w1, node n30, outline w31
         # The FTS index finds the code.
         self.assertEqual(db.execute("SELECT count(*) FROM entry_fts WHERE entry_fts MATCH 'tow'").fetchone(), (1,))
+        db.close()
+
+    def test_door_ids_and_crowd_verdict(self) -> None:
+        b = self.resolved(entrances=[{"lat": 42.39001, "lon": -72.51990, "kind": "yes", "verified": "desk",
+                                      "source": "campus map", "checked": "2026-12-31"}])
+        self.assertIn("c:42390010:-72519900", [e.door_id for e in b.entrances])
+        self.assertEqual(b.status, "checked")
+        b = self.resolved()
+        self.assertEqual(b.status, "mapped")
+        tallies = [{"building": "test-u:tow", "entrance": "n10", "status": "crowd"},
+                   {"building": "test-u:tow", "entrance": "n11", "status": "disputed"},
+                   {"building": "test-u:tow", "entrance": "n12", "status": "open"},
+                   {"building": "other:x", "entrance": "n10", "status": "crowd"}]
+        self.assertEqual(cb.apply_crowd([b], tallies), 2)
+        self.assertEqual({e.osm: e.crowd for e in b.entrances}, {"n11": "disputed", "n10": "crowd", "n12": None})
+        self.assertEqual(b.status, "checked")  # a routable door confirmed by riders
+        # A broken or missing answer is skipped, never fails the build.
+        (self.work / "bad.json").write_text("<html>", encoding="utf-8")
+        self.assertEqual(cb.load_crowd([self.work / "bad.json", self.work / "missing.json"]), [])
+
+    def test_places_pack_writes_crowd_column(self) -> None:
+        answer = self.work / "crowd.json"
+        answer.write_text(json.dumps({"campus": "test-u", "entrances": [
+            {"building": "test-u:tow", "entrance": "n10", "status": "crowd", "yes": 6, "no": 0, "other": 0}]}),
+            encoding="utf-8")
+        out = self.work / "crowd.sqlite"
+        stats = pp.build(self.work / "features.geojsonseq", None, out, "pvta", "", NOW,
+                         campus=campus_file(self.work), campus_crowd=[answer, self.work / "missing.json"])
+        db = sqlite3.connect(out)
+        self.assertEqual(db.execute("SELECT osm, crowd FROM entrance ORDER BY seq").fetchall(),
+                         [("n11", None), ("n10", "crowd"), ("n12", None)])
+        self.assertEqual(db.execute("SELECT status FROM building").fetchone(), ("checked",))
+        self.assertEqual(stats["campus"]["crowd_verdicts"], 1)
         db.close()
 
     def test_pack_without_campus_file_has_no_campus_tables(self) -> None:

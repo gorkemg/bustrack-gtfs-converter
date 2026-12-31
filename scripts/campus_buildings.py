@@ -38,8 +38,13 @@ OSM lacks, and `"closed_until": "2027-05-31"` (with `reason`) keeps a door but s
 until that day (temporary construction). No path inside a building is ever invented: a door is a
 point on the outline and the route ends there.
 
+Riders confirm or dispute doors in the app (backend crowd check, `GET /v1/campus/entrances`, see
+bustrack-iOS docs/campus-buildings.md). `apply_crowd` writes that verdict into `crowd`: `crowd`
+(confirmed) or `disputed` (recent riders say it is wrong or closed); the app then prefers other doors.
+A door's id for that check is its OSM node (`n123`) or `c:{lat}:{lon}` in microdegrees.
+
 A building's `status` sums this up for the app: `checked` (a routable door verified desk or
-field), `mapped` (only unchecked OSM doors, at least one routable), `missing` (nothing routable: the
+field, or confirmed by riders and not disputed), `mapped` (only unchecked OSM doors, at least one routable), `missing` (nothing routable: the
 app routes to the building's position and says the door is unknown).
 """
 
@@ -75,6 +80,14 @@ class Entrance:
     source: str | None = None
     checked: str | None = None
     note: str | None = None
+    crowd: str | None = None  # crowd | disputed, from apply_crowd
+
+    @property
+    def door_id(self) -> str:
+        """The id the app sends with a crowd answer: the OSM node, else the position in microdegrees."""
+        if self.osm and self.osm.startswith("n"):
+            return self.osm
+        return f"c:{round(self.lat * 1_000_000)}:{round(self.lon * 1_000_000)}"
 
 
 @dataclass
@@ -98,7 +111,7 @@ class Building:
     @property
     def status(self) -> str:
         routable = [e for e in self.entrances if e.routable]
-        if any(e.verified in ("desk", "field") for e in routable):
+        if any(e.verified in ("desk", "field") or e.crowd == "crowd" for e in routable):
             return "checked"
         if routable:
             return "mapped"
@@ -107,6 +120,33 @@ class Building:
     def names(self) -> list[str]:
         """Every name the building is searched by: official name, codes, aliases."""
         return list(dict.fromkeys([self.name, *self.codes, *self.aliases]))
+
+
+CROWD_STATUSES = ("crowd", "disputed")
+
+
+def load_crowd(paths: list[Path]) -> list[dict]:
+    """Door tallies from saved `GET /v1/campus/entrances` answers; a missing or broken file is skipped
+    (the backend may be down or not deployed yet: the pack then simply carries no crowd verdict)."""
+    tallies = []
+    for path in paths:
+        try:
+            tallies.extend(json.loads(path.read_text(encoding="utf-8")).get("entrances") or [])
+        except (OSError, ValueError, AttributeError):
+            continue
+    return tallies
+
+
+def apply_crowd(buildings: list[Building], tallies: list[dict]) -> int:
+    """Sets `crowd` on the doors the backend rated crowd or disputed; returns how many it set."""
+    verdict = {(t.get("building"), t.get("entrance")): t.get("status") for t in tallies
+               if t.get("status") in CROWD_STATUSES}
+    applied = 0
+    for b in buildings:
+        for e in b.entrances:
+            e.crowd = verdict.get((b.id, e.door_id))
+            applied += e.crowd is not None
+    return applied
 
 
 def meters(lat1: float, lon1: float, lat2: float, lon2: float) -> float:

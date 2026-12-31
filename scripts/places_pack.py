@@ -46,12 +46,13 @@ first, so "12 main" reads only the streets that have a 12; `cell` is
 floor(lat / 1000) * 1000000 + floor(lon / 1000) (about 100 m) for reverse
 geocoding.
 
-With a campus file (scripts/campus_buildings.py; meta `campus_schema` 1) the pack adds, without
+With a campus file (scripts/campus_buildings.py; meta `campus_schema` 1, and `campus_crowd` 1 for the
+entrance column `crowd`, which readers that do not know it simply never select) the pack adds, without
 changing anything above, so apps that do not know them keep working:
 
     building(id TEXT PRIMARY KEY, campus, campus_name, name, codes, lat, lon, status, osm, source, checked)
     entrance(building, seq, lat, lon, kind, name, level, routable, connected, verified, wheelchair,
-             osm, source, checked, note, PRIMARY KEY(building, seq))
+             osm, source, checked, note, crowd, PRIMARY KEY(building, seq))
     entry_building(entry INTEGER PRIMARY KEY, building)
 
 Every `entry` row of a curated building (its name, codes and aliases) maps to the building's
@@ -88,6 +89,7 @@ except ImportError:  # run as `python scripts/places_pack.py`
 
 SCHEMA_VERSION = 1
 CAMPUS_SCHEMA_VERSION = 1  # building/entrance/entry_building tables; absent in packs without a campus file
+CAMPUS_CROWD_VERSION = 1  # meta campus_crowd: entrance.crowd exists (an additive column, schema stays 1)
 CAMPUS_BUILDING_WEIGHT = 0.6
 OUTSIDE_CORE_WEIGHT = 0.5  # weight factor for entries beyond the routing area (see build)
 POINT_DUPLICATE_DEGREES = 0.0015  # ~170 m: an address point this close to OSM's same number and street is that house
@@ -342,7 +344,8 @@ class Containers:
 
 def build(features: Path, boundaries_path: Path | None, out: Path, agency: str, osm_timestamp: str,
           now: datetime, address_points: Path | None = None, address_source: str | None = None,
-          core_bbox: list[float] | None = None, campus: Path | None = None) -> dict:
+          core_bbox: list[float] | None = None, campus: Path | None = None,
+          campus_crowd: list[Path] | None = None) -> dict:
     """`address_points` (scripts/address_points.py) add the house numbers OSM lacks: they come after
     OSM's own, so a number OSM has on a street keeps OSM's position, and take their city from the
     boundaries like every untagged address. Entries outside `core_bbox` (the routing area, where
@@ -351,7 +354,8 @@ def build(features: Path, boundaries_path: Path | None, out: Path, agency: str, 
 
     `campus` (config/campus/{agency}.json, scripts/campus_buildings.py) turns curated buildings into
     one entry each, with a stable id, their codes as aliases and their OSM entrances; OSM's own
-    entries for the same building are folded into it, so "LGRT" no longer lists the tower twice."""
+    entries for the same building are folded into it, so "LGRT" no longer lists the tower twice.
+    `campus_crowd` are saved `GET /v1/campus/entrances` answers with the riders' verdict per door."""
     bounds = Boundaries()
     if boundaries_path:
         for tags, geometry in read_features(boundaries_path):
@@ -366,6 +370,7 @@ def build(features: Path, boundaries_path: Path | None, out: Path, agency: str, 
     buildings = campus_mod.load_config(campus) if campus else []
     if buildings:
         campus_mod.resolve(buildings, read_features(features, with_id=True), now.date())
+    crowd_applied = campus_mod.apply_crowd(buildings, campus_mod.load_crowd(campus_crowd or [])) if buildings else 0
     building_names = {}
     for b in buildings:
         for label in b.names():
@@ -568,11 +573,12 @@ def build(features: Path, boundaries_path: Path | None, out: Path, agency: str, 
                                   WITHOUT ROWID;
             CREATE TABLE entrance(building TEXT, seq INTEGER, lat INTEGER, lon INTEGER, kind TEXT, name TEXT,
                                   level TEXT, routable INTEGER, connected INTEGER, verified TEXT, wheelchair TEXT,
-                                  osm TEXT, source TEXT, checked TEXT, note TEXT,
+                                  osm TEXT, source TEXT, checked TEXT, note TEXT, crowd TEXT,
                                   PRIMARY KEY(building, seq)) WITHOUT ROWID;
             CREATE TABLE entry_building(entry INTEGER PRIMARY KEY, building TEXT);
         """)
         db.execute("INSERT INTO meta VALUES ('campus_schema', ?)", (str(CAMPUS_SCHEMA_VERSION),))
+        db.execute("INSERT INTO meta VALUES ('campus_crowd', ?)", (str(CAMPUS_CROWD_VERSION),))
     for b in buildings:
         city = city_of(b.lat, b.lon, None)
         detail = ", ".join(x for x in (b.address, city) if x) or None
@@ -585,9 +591,9 @@ def build(features: Path, boundaries_path: Path | None, out: Path, agency: str, 
         db.execute("INSERT INTO building VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                    (b.id, b.campus, b.campus_name, b.name, " ".join(b.codes), micro(b.lat), micro(b.lon), b.status,
                     b.osm, b.source, b.checked))
-        db.executemany("INSERT INTO entrance VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        db.executemany("INSERT INTO entrance VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                        [(b.id, seq, micro(e.lat), micro(e.lon), e.kind, e.name, e.level, int(e.routable),
-                         int(e.connected), e.verified, e.wheelchair, e.osm, e.source, e.checked, e.note)
+                         int(e.connected), e.verified, e.wheelchair, e.osm, e.source, e.checked, e.note, e.crowd)
                         for seq, e in enumerate(b.entrances)])
 
     db.executescript("""
@@ -613,6 +619,7 @@ def build(features: Path, boundaries_path: Path | None, out: Path, agency: str, 
                        "status": {s: sum(b.status == s for b in buildings) for s in ("checked", "mapped", "missing")},
                        "folded_osm_entries": sum(len(v) for v in folded.values()),
                        "entrances": sum(len(b.entrances) for b in buildings),
+                       "crowd_verdicts": crowd_applied,
                        "warnings": [f"{b.id}: {w}" for b in buildings for w in b.warnings]}}
 
 
@@ -695,6 +702,8 @@ def main(argv: list[str] | None = None) -> int:
     build_cmd.add_argument("--core-bbox", type=lambda v: [float(x) for x in v.split(",")],
                            help="west,south,east,north of the routing area; entries outside weigh less")
     build_cmd.add_argument("--campus", type=Path, help="config/campus/{agency}.json (scripts/campus_buildings.py)")
+    build_cmd.add_argument("--campus-crowd", type=Path, action="append", default=[],
+                           help="saved GET /v1/campus/entrances answer (repeatable; missing files are skipped)")
     build_cmd.add_argument("--out", type=Path, required=True)
 
     copyright_cmd = sub.add_parser("copyright", help="write COPYRIGHT.txt; print the pack's address source")
@@ -722,7 +731,8 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     if args.command == "build":
         stats = build(args.features, args.boundaries, args.out, args.agency, args.osm_timestamp,
-                      datetime.now(timezone.utc), args.addresses, args.address_source, args.core_bbox, args.campus)
+                      datetime.now(timezone.utc), args.addresses, args.address_source, args.core_bbox, args.campus,
+                      args.campus_crowd)
         for warning in stats["campus"]["warnings"]:  # a GitHub annotation: a curated building lost its OSM data
             print(f"::warning::{args.agency}: {warning}")
         print(json.dumps(stats))

@@ -423,6 +423,10 @@ jobs:
       # too), cities from its municipal boundaries (scripts/places_pack.py).
       - name: Build Places Packs
         if: env.SKIP_BUILD != 'true'
+        env:
+          # Base URL of the backend that answers GET /v1/campus/entrances (riders' door check). A repo
+          # variable, not committed: no API hosts in this public repo. Unset or down: no crowd verdict.
+          CAMPUS_CROWD_API: ${{ vars.CAMPUS_CROWD_API }}
         run: |
           mkdir -p places
           for agency in $(python -c 'import json; print(" ".join(a["id"] for a in json.load(open("config/routing.json"))["agencies"]))'); do
@@ -452,7 +456,18 @@ jobs:
               points=(--addresses "address-points/${agency}.geojsonseq" --address-source "$source")
             fi
             campus=()
-            if [ -f "config/campus/${agency}.json" ]; then campus=(--campus "config/campus/${agency}.json"); fi
+            if [ -f "config/campus/${agency}.json" ]; then
+              campus=(--campus "config/campus/${agency}.json")
+              if [ -n "${CAMPUS_CROWD_API:-}" ]; then
+                for cid in $(python -c 'import json,sys; print(" ".join(c["id"] for c in json.load(open(sys.argv[1]))["campuses"]))' "config/campus/${agency}.json"); do
+                  if curl -fsS --max-time 20 "${CAMPUS_CROWD_API%/}/v1/campus/entrances?campus=${cid}" -o "$dir/crowd-${cid}.json"; then
+                    campus+=(--campus-crowd "$dir/crowd-${cid}.json")
+                  else
+                    echo "::warning::${agency}: no crowd answers for ${cid}; the pack carries no door verdicts"
+                  fi
+                done
+              fi
+            fi
             python scripts/places_pack.py build --agency "$agency" --features "$dir/features.geojsonseq" \
               --boundaries "$dir/boundaries.geojsonseq" --osm-timestamp "$osm_ts" "${points[@]}" "${core[@]}" "${campus[@]}" \
               --out "$dir/pack/places.sqlite" | tee -a "$GITHUB_STEP_SUMMARY"
