@@ -40,6 +40,17 @@
           "CountyID IN ('49003','49005','49023','49027','49029','49039','49043','49045','49051')"
         ]
       }
+    },
+    {
+      "id": "madison",
+      "timezone": "America/Chicago",
+      "shared_dataset": false,
+      "osm_url": "https://download.geofabrik.de/north-america/us/wisconsin-latest.osm.pbf",
+      "bbox": [-89.6239, 42.9417, -89.1465, 43.2439],
+      "realtime": [
+        "https://metromap.cityofmadison.com/gtfsrt/trips",
+        "https://metromap.cityofmadison.com/gtfsrt/alerts"
+      ]
     }
   ]
 }

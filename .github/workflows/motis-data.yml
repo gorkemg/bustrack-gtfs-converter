@@ -233,7 +233,9 @@ jobs:
       - name: Merge OSM Clips
         if: env.SKIP_BUILD != 'true'
         run: |
-          osmium merge --overwrite osm/*-clip.osm.pbf -o build/merged.osm.pbf
+          # Only agencies of the shared dataset (routing.json shared_dataset); the others just get packs.
+          read -r -a clips <<< "$(python scripts/motis_build.py server-clips)"
+          osmium merge --overwrite "${clips[@]}" -o build/merged.osm.pbf
           ls -la build/merged.osm.pbf
 
       - name: Download MOTIS

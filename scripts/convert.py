@@ -528,8 +528,14 @@ def resolve_output_path(
     return repo_root / "data" / f"{output_stem}.sqlite"
 
 
+# Prose that Madison Metro ships as .txt next to the tables (its terms of use are not even UTF-8).
+NON_TABLE_FILES = frozenset({"terms_of_use.txt", "extended_data_dictionary.txt"})
+
+
 def discover_gtfs_files(input_path: Path) -> list[Path]:
-    gtfs_files = sorted(path for path in input_path.iterdir() if path.suffix == ".txt")
+    gtfs_files = sorted(
+        path for path in input_path.iterdir() if path.suffix == ".txt" and path.name not in NON_TABLE_FILES
+    )
 
     if not gtfs_files:
         raise FileNotFoundError(f"No GTFS .txt files found in {input_path}")
@@ -649,6 +655,35 @@ def download_and_extract_zip(url: str, target_dir: Path) -> None:
                 raise
     except (OSError, URLError, zipfile.BadZipFile, ValueError) as error:
         raise ValueError(f"Failed to download or extract GTFS archive: {error}") from error
+
+
+def parse_fallback_urls(agency_config: dict) -> list[str]:
+    """Optional `fallback_urls` of an agencies.json entry: mirrors for when the agency's own server is down."""
+    urls = agency_config.get("fallback_urls", [])
+    if not isinstance(urls, list) or not all(isinstance(url, str) for url in urls):
+        raise ValueError("fallback_urls must be a list of URLs")
+    for url in urls:
+        validate_https_url(url)
+    return urls
+
+
+def download_from_mirrors(urls: list[str], target_dir: Path) -> str:
+    """Download the feed from the first mirror that works and return its URL."""
+    for url in urls:
+        try:
+            download_and_extract_zip(url, target_dir)
+            return url
+        except ValueError as error:
+            LOGGER.warning("Mirror %s failed: %s", url, error)
+    raise ValueError("the agency's server and every mirror failed")
+
+
+def has_published_release(agency_id: str) -> bool:
+    try:
+        return fetch_release_source_metadata_from_github(agency_id) is not None
+    except (OSError, ValueError) as error:
+        LOGGER.warning("Could not look up the published release: %s", error)
+        return True  # unknown: do not risk replacing it
 
 
 def merge_extra_sources(input_path: Path, extra_sources: list[ExtraSource]) -> None:
@@ -799,12 +834,33 @@ def check_time_seconds_columns(connection: sqlite3.Connection) -> None:
             raise ValueError(f"{seconds_column} {mismatch[1]!r} does not match {text_column} {mismatch[0]!r}")
 
 
+# Deprecated tz database aliases some feeds still publish (Madison: US/Central). Consumers get the canonical
+# name: minimal tz databases leave the aliases out, and clients compare time zone names as text.
+GTFS_TIMEZONE_COLUMNS = frozenset({"agency_timezone", "stop_timezone"})
+TIMEZONE_ALIASES = {
+    "US/Eastern": "America/New_York",
+    "US/Central": "America/Chicago",
+    "US/Mountain": "America/Denver",
+    "US/Arizona": "America/Phoenix",
+    "US/Pacific": "America/Los_Angeles",
+    "US/Alaska": "America/Anchorage",
+    "US/Hawaii": "Pacific/Honolulu",
+}
+
+
+def normalize_gtfs_timezone(value: str) -> str:
+    stripped = value.strip()
+    return TIMEZONE_ALIASES.get(stripped, stripped)
+
+
 def normalize_gtfs_row(columns: list[str], row: list[str]) -> tuple[list[str], int]:
     normalized: list[str] = []
     changed = 0
     for column_name, raw_value in zip(columns, row):
         if column_name in GTFS_TIME_COLUMNS:
             value = normalize_gtfs_time(raw_value)
+        elif column_name in GTFS_TIMEZONE_COLUMNS:
+            value = normalize_gtfs_timezone(raw_value)
         else:
             value = raw_value.strip()
         if value != raw_value:
@@ -990,6 +1046,9 @@ def convert_value(raw_value: str, column_name: str) -> int | float | str | None:
         # Apps compare and sort GTFS times as text ("5:30:00" > "10:00:00"),
         # so the SQLite pack stores them zero padded like the routing feed.
         return normalize_gtfs_time(value)
+
+    if column_name.strip() in GTFS_TIMEZONE_COLUMNS:
+        return normalize_gtfs_timezone(value)
 
     sqlite_type = infer_sqlite_type(column_name)
     if sqlite_type == "INTEGER":
@@ -2498,8 +2557,9 @@ def main() -> int:
     gtfs_url = args.url or (agency_config or {}).get("url")
     try:
         extra_sources = [] if args.url else parse_extra_sources(agency_config or {})
+        fallback_urls = [] if args.url else parse_fallback_urls(agency_config or {})
     except (TypeError, ValueError) as error:
-        LOGGER.error("Invalid extra_sources config: %s", error)
+        LOGGER.error("Invalid source config: %s", error)
         return 1
     output_path = resolve_output_path(input_path, args.agency, args.output)
 
@@ -2584,7 +2644,23 @@ def main() -> int:
 
     if should_download:
         try:
-            download_and_extract_zip(gtfs_url, input_path)
+            try:
+                download_and_extract_zip(gtfs_url, input_path)
+            except ValueError as error:
+                if not fallback_urls:
+                    raise
+                LOGGER.warning("%s", error)
+                # A mirror can lag behind the agency, so a scheduled run never replaces a published feed with it.
+                # Mirrors serve the first release and forced builds.
+                if not args.force_update and has_published_release(args.agency):
+                    print(f"::warning::{args.agency}: {gtfs_url} is unavailable; the published release stays.")
+                    if args.status_file:
+                        args.status_file.write_text("unchanged\n", encoding="utf-8")
+                    return 0
+                mirror = download_from_mirrors(fallback_urls, input_path)
+                print(f"::warning::{args.agency}: {gtfs_url} is unavailable; built from the mirror {mirror}.")
+                # No source metadata, so the next run that reaches the agency's server rebuilds from it.
+                upstream_metadata = {}
             if variant_input_path is not None:
                 # The primary pack stays exactly the upstream feed (older apps, backend, routing); the variant
                 # pack adds the extra sources and is only offered through feeds.json to apps that support it.
