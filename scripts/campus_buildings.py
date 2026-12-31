@@ -35,7 +35,8 @@ Curated `entrances` adjust that list: `{"osm": "n123", "exclude": true, "reason"
 `{"osm": "n123", "kind": "main", "verified": "field", "source": "…", "checked": "…"}` upgrades it,
 `{"lat": …, "lon": …, "kind": "main", "verified": "desk", "source": "…", "checked": "…"}` adds a door
 OSM lacks, and `"closed_until": "2027-05-31"` (with `reason`) keeps a door but stops routing to it
-until that day (temporary construction). No path inside a building is ever invented: a door is a
+until that day (temporary construction). `"remark"` is for maintainers only and never
+reaches the pack. No path inside a building is ever invented: a door is a
 point on the outline and the route ends there.
 
 Riders confirm or dispute doors in the app (backend crowd check, `GET /v1/campus/entrances`, see

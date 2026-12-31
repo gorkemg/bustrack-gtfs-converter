@@ -198,6 +198,10 @@ class CampusBuildingsTests(unittest.TestCase):
             self.assertTrue(buildings, path)
             for b in buildings:
                 self.assertTrue(b.source and b.checked, b.id)
+                for item in b.curated:  # typos would be ignored silently
+                    self.assertLessEqual(set(item), {"osm", "lat", "lon", "kind", "verified", "name", "level", "wheelchair",
+                                                     "source", "checked", "routable", "closed_until", "reason", "exclude",
+                                                     "remark"}, b.id)
 
 
 if __name__ == "__main__":
