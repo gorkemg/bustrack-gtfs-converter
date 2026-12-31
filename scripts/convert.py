@@ -996,6 +996,9 @@ def infer_sqlite_type(column_name: str) -> str:
     if normalized_name.endswith(("_lat", "_lon")):
         return "REAL"
 
+    if normalized_name == "currency_type":  # fare_attributes: an ISO 4217 code such as USD, not an enum
+        return "TEXT"
+
     if normalized_name.endswith(("_sequence", "_sort_order", "_count", "_type")):
         return "INTEGER"
 

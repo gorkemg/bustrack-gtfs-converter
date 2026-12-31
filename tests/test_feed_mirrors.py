@@ -22,6 +22,7 @@ FILES = {
     "routes.txt": "route_id,route_short_name,route_type\nR1,A,3\n",
     "calendar.txt": "service_id,monday,tuesday,wednesday,thursday,friday,saturday,sunday,start_date,end_date\n"
                     "S1,1,1,1,1,1,0,0,20261206,20270306\n",
+    "fare_attributes.txt": "fare_id,price,currency_type,payment_method,transfers\nF1,2.00,USD,0,\n",
     "trips.txt": "route_id,service_id,trip_id,trip_headsign,shape_id\nR1,S1,T1,East,SH1\n",
     "stop_times.txt": "trip_id,arrival_time,departure_time,stop_id,stop_sequence\n"
                       "T1,08:00:00,08:00:00,1,1\nT1,08:05:00,08:05:00,2,2\n",
@@ -91,13 +92,14 @@ class FeedMirrorTests(unittest.TestCase):
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 convert.parse_fallback_urls({"fallback_urls": bad})
 
-    def test_time_zone_aliases_are_canonical_in_both_outputs(self) -> None:
+    def test_madison_feed_quirks_are_handled_in_both_outputs(self) -> None:
         self.assertEqual(self.run_converter(down=set()), 0)
         connection = sqlite3.connect(self.output)
         self.addCleanup(connection.close)
         self.assertEqual(connection.execute("SELECT agency_timezone FROM agency").fetchall(), [("America/Chicago",)])
         self.assertEqual(connection.execute("SELECT stop_timezone FROM stops ORDER BY stop_id").fetchall(),
                          [("America/Chicago",), (None,)])
+        self.assertEqual(connection.execute("SELECT currency_type FROM fare_attributes").fetchall(), [("USD",)])
         with zipfile.ZipFile(self.output.with_suffix(".gtfs.zip")) as archive:
             self.assertNotIn("terms_of_use.txt", archive.namelist())
             self.assertIn("America/Chicago", archive.read("agency.txt").decode("utf-8"))
