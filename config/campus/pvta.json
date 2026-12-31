@@ -1,0 +1,50 @@
+{
+  "campuses": [
+    {
+      "id": "umass-amherst",
+      "name": "University of Massachusetts Amherst",
+      "source": "https://www.umass.edu/mail/campus-building-addresses",
+      "buildings": [
+        {
+          "id": "umass-amherst:lgrt",
+          "name": "Lederle Graduate Research Tower",
+          "codes": ["LGRT"],
+          "aliases": ["Lederle Tower", "Lederle Grad Research Tower"],
+          "osm": "w122196717",
+          "lat": 42.393852,
+          "lon": -72.527683,
+          "address": "710 North Pleasant Street",
+          "source": "https://www.umass.edu/mail/campus-building-addresses",
+          "checked": "2026-12-31",
+          "entrances": []
+        },
+        {
+          "id": "umass-amherst:lgrc",
+          "name": "Lederle Graduate Research Center",
+          "codes": ["LGRC"],
+          "aliases": ["Lederle Lowrise", "LGRC Lowrise", "Lederle Grad Research Center"],
+          "osm": "w122196721",
+          "lat": 42.394253,
+          "lon": -72.527063,
+          "address": "740 North Pleasant Street",
+          "source": "https://www.umass.edu/mail/campus-building-addresses",
+          "checked": "2026-12-31",
+          "entrances": []
+        },
+        {
+          "id": "umass-amherst:ilc",
+          "name": "Integrative Learning Center",
+          "codes": ["ILC"],
+          "aliases": [],
+          "osm": "w292876549",
+          "lat": 42.391149,
+          "lon": -72.525991,
+          "address": "650 North Pleasant Street",
+          "source": "https://www.umass.edu/mail/campus-building-addresses",
+          "checked": "2026-12-31",
+          "entrances": []
+        }
+      ]
+    }
+  ]
+}
