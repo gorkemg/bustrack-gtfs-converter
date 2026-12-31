@@ -51,6 +51,7 @@
         "https://metromap.cityofmadison.com/gtfsrt/trips",
         "https://metromap.cityofmadison.com/gtfsrt/alerts"
       ],
+      "smoke_trip": {"from": [43.0757, -89.3851], "to": [43.0578, -89.5283]},
       "address_points": {
         "source": "madison",
         "service": "https://maps.cityofmadison.com/arcgis/rest/services/Public/OPEN_DATA/MapServer/20",

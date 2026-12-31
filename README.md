@@ -224,7 +224,7 @@ The rollback workflow also validates the entered agency ID against `config/agenc
 
 Optional `fallback_urls` name mirrors for when the agency's own server is down. A mirror can lag behind, so scheduled runs keep a published release (the run warns and reports "unchanged") and use a mirror only for the first release and for forced builds.
 
-An agency also needs an entry in `config/routing.json` (bounding box, Geofabrik extract, optional GTFS-RT URLs, smoke-test trip) so the routing dataset covers it; a test keeps both files in sync. With `"shared_dataset": false` (Madison) it gets street and places packs but stays out of the MOTIS dataset of the shared routing server, which has no memory for another timetable.
+An agency also needs an entry in `config/routing.json` (bounding box, Geofabrik extract, optional GTFS-RT URLs, smoke-test trip) so the routing dataset covers it; a test keeps both files in sync. With `"shared_dataset": false` (Madison) it gets street and places packs but stays out of the MOTIS dataset of the shared routing server, which has no memory for another timetable. It gets a dataset of its own instead, release `motis-{agency}` (`motis-{agency}-prerelease` on staging), without geocoding, for the agency's own server.
 
 ### Extra Sources (merged regional feeds)
 An agency may list `extra_sources`: further GTFS feeds (for example Amtrak and CTrail Hartford Line for `pvta`) whose regional trips are merged into a **variant** build (`scripts/extra_sources.py`). The primary `{agency}.sqlite.zip` / `{agency}.gtfs.zip` stay exactly the upstream feed, so older apps, the backend and MOTIS are unaffected.

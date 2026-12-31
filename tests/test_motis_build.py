@@ -36,6 +36,26 @@ class MotisBuildTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             motis_build.validate_routing_config(broken)
 
+    def test_agency_outside_the_shared_dataset_gets_its_own(self) -> None:
+        self.assertEqual([a["id"] for a in motis_build.own_dataset_agencies(self.config)], ["madison"])
+        rendered = motis_build.render_motis_config(self.config, "madison-clip.osm.pbf", "madison")
+        self.assertIn('osm: "madison-clip.osm.pbf"', rendered)
+        self.assertIn('path: "madison.gtfs.zip"', rendered)
+        self.assertNotIn("pvta", rendered)
+        self.assertIn("\ngeocoding: false\nreverse_geocoding: false\n", rendered)
+        self.assertIn("\ngeocoding: true\nreverse_geocoding: true\n", motis_build.render_motis_config(self.config))
+        info = motis_build.build_info(self.config, {}, "beta", datetime(2026, 12, 31, tzinfo=timezone.utc), "madison")
+        self.assertEqual(info["agencies"], ["madison"])
+        self.assertEqual(list(info["smoke_trips"]), ["madison"])
+        with self.assertRaises(ValueError):
+            motis_build.dataset_agencies(self.config, "pvta")
+
+    def test_every_agency_needs_a_smoke_trip(self) -> None:
+        broken = copy.deepcopy(self.config)
+        del broken["agencies"][-1]["smoke_trip"]
+        with self.assertRaises(ValueError):
+            motis_build.validate_routing_config(broken)
+
     def test_gtfs_asset_picks_the_current_variant_feed(self) -> None:
         def feed(channel, plain, variant=None):
             entry = {"channel": channel, "assets": {"gtfs": {"name": plain}}}

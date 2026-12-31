@@ -493,3 +493,55 @@ jobs:
             scripts/publish_places.sh "${agency}${suffix}" "$agency" "places/${agency}.tar.xz" "$unpacked" "$osm_ts" \
               "$address_source"
           done
+
+      # Agencies with "shared_dataset": false get a MOTIS dataset of their own (release motis-{agency}) for their
+      # own server: one timetable, no geocoding. Last on purpose: a failure here holds back neither the shared
+      # dataset nor the packs.
+      - name: Build Own Datasets
+        if: env.SKIP_BUILD != 'true'
+        run: |
+          for agency in $(python scripts/motis_build.py own-datasets); do
+            dir="own/${agency}"
+            mkdir -p "$dir/import" "$dir/smoke"
+            cp "osm/${agency}-clip.osm.pbf" "build/${agency}.gtfs.zip" "$dir/import/"
+            python scripts/motis_build.py --dataset "$agency" config --osm "${agency}-clip.osm.pbf" --out "$dir/import/config.yml"
+            cat "$dir/import/config.yml"
+            ( cd "$dir/import" && /usr/bin/time -v ../../../motis/motis import 2> ../import-time.log )
+            echo "motis-${agency}:" | tee -a "$GITHUB_STEP_SUMMARY"
+            grep -E 'Maximum resident set size|Elapsed \(wall clock\)' "$dir/import-time.log" | tee -a "$GITHUB_STEP_SUMMARY"
+            test -f "$dir/import/data/config.yml"
+            du -sh "$dir/import/data" | tee -a "$GITHUB_STEP_SUMMARY"
+            python scripts/motis_build.py --dataset "$agency" info --channel "$CHANNEL" --out "$dir/build-info.json" \
+              "$dir/import/${agency}-clip.osm.pbf" "$dir/import/${agency}.gtfs.zip"
+            cp "$dir/build-info.json" "$dir/import/data/build-info.json"
+            tar -C "$dir/import" -I 'zstd -19 -T0' -cf "$dir/motis-data.tar.zst" data
+            ( cd "$dir" && sha256sum motis-data.tar.zst > motis-data.tar.zst.sha256 && ls -la motis-data.tar.zst )
+            # Same smoke test as above: serve only what the package holds.
+            tar -C "$dir/smoke" -I zstd -xf "$dir/motis-data.tar.zst"
+            ( cd "$dir/smoke" && exec ../../../motis/motis server > ../server.log 2>&1 ) &
+            server=$!
+            status=0
+            python scripts/motis_build.py --dataset "$agency" smoke --base-url http://127.0.0.1:8080 --timeout 180 || status=$?
+            grep -E 'VmRSS|RssAnon|RssFile' "/proc/${server}/status" | tee -a "$GITHUB_STEP_SUMMARY" || true
+            kill "$server" || true
+            wait "$server" || true
+            if [ "$status" -ne 0 ]; then tail -n 80 "$dir/server.log"; exit "$status"; fi
+          done
+
+      - name: Publish Own Datasets
+        if: env.SKIP_BUILD != 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+        run: |
+          suffix=""
+          flags=()
+          if [ "$CHANNEL" = "beta" ]; then suffix="-prerelease"; flags=(--prerelease); fi
+          for agency in $(python scripts/motis_build.py own-datasets); do
+            tag="motis-${agency}${suffix}"
+            gh release view "$tag" --repo "$REPO" > /dev/null 2>&1 || \
+              gh release create "$tag" --repo "$REPO" --latest=false "${flags[@]}" --title "MOTIS routing data ${agency} (${CHANNEL})" \
+                --notes "Preprocessed MOTIS dataset of ${agency} for its own routing server. Built by motis-data.yml."
+            gh release upload "$tag" --repo "$REPO" --clobber \
+              "own/${agency}/motis-data.tar.zst" "own/${agency}/motis-data.tar.zst.sha256" "own/${agency}/build-info.json"
+          done

@@ -59,23 +59,44 @@ def validate_routing_config(config: dict) -> None:
         if not isinstance(agency.get("shared_dataset", True), bool):
             raise ValueError(f"{agency_id}: shared_dataset must be true or false")
         ZoneInfo(agency.get("timezone", ""))
+        if not agency.get("smoke_trip"):
+            raise ValueError(f"{agency_id}: smoke_trip is needed to test its routing dataset")
     if not server_agencies(config):
         raise ValueError("routing config needs an agency in the shared dataset")
 
 
 def server_agencies(config: dict) -> list[dict]:
     """Agencies in the shared MOTIS dataset. `"shared_dataset": false` leaves one out: it still gets clips, street
-    and places packs, but the shared routing server has no memory for its timetable (planned: a dataset of its own)."""
+    and places packs, but the shared routing server has no memory for its timetable (own_dataset_agencies)."""
     return [agency for agency in config["agencies"] if agency.get("shared_dataset", True)]
+
+
+def own_dataset_agencies(config: dict) -> list[dict]:
+    """Agencies with a MOTIS dataset of their own (release `motis-{agency}`), for the agency's own server."""
+    return [agency for agency in config["agencies"] if not agency.get("shared_dataset", True)]
+
+
+def dataset_agencies(config: dict, dataset: str | None = None) -> list[dict]:
+    """The agencies of the shared dataset, or the one agency of its own dataset."""
+    if dataset is None:
+        return server_agencies(config)
+    own = [agency for agency in own_dataset_agencies(config) if agency["id"] == dataset]
+    if not own:
+        raise ValueError(f"{dataset}: no dataset of its own (routing.json shared_dataset: false)")
+    return own
 
 
 def yaml_quote(value: str) -> str:
     return json.dumps(value)
 
 
-def render_motis_config(config: dict, osm_file: str = "merged.osm.pbf") -> str:
+def render_motis_config(config: dict, osm_file: str = "merged.osm.pbf", dataset: str | None = None) -> str:
     """Render the MOTIS config.yml. Dataset tags equal agency ids, so MOTIS
-    trip ids carry `_{agency}_{gtfs_trip_id}`."""
+    trip ids carry `_{agency}_{gtfs_trip_id}`.
+
+    An agency's own dataset has no geocoding: the backend only asks for plans, and the place index of the
+    shared dataset serves nothing but its debug UI."""
+    geocoding = "true" if dataset is None else "false"
     lines = [
         "server:",
         "  host: 127.0.0.1",
@@ -85,7 +106,7 @@ def render_motis_config(config: dict, osm_file: str = "merged.osm.pbf") -> str:
         "  first_day: TODAY",
         "  datasets:",
     ]
-    for agency in server_agencies(config):
+    for agency in dataset_agencies(config, dataset):
         agency_id = agency["id"]
         lines.append(f"    {agency_id}:")
         lines.append(f"      path: {yaml_quote(agency_id + '.gtfs.zip')}")
@@ -97,8 +118,8 @@ def render_motis_config(config: dict, osm_file: str = "merged.osm.pbf") -> str:
     lines += [
         "street_routing: true",
         "osr_footpath: true",
-        "geocoding: true",
-        "reverse_geocoding: true",
+        f"geocoding: {geocoding}",
+        f"reverse_geocoding: {geocoding}",
         "",
     ]
     return "\n".join(lines)
@@ -181,13 +202,14 @@ def file_sha256(path: Path) -> str:
     return digest.hexdigest()
 
 
-def build_info(config: dict, inputs: dict[str, Path], channel: str, now: datetime) -> dict:
+def build_info(config: dict, inputs: dict[str, Path], channel: str, now: datetime,
+               dataset: str | None = None) -> dict:
     return {
         "channel": channel,
         "built_at": now.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "motis_version": config["motis"]["version"],
         "motis_sha256": config["motis"].get("sha256", ""),
-        "agencies": [agency["id"] for agency in server_agencies(config)],
+        "agencies": [agency["id"] for agency in dataset_agencies(config, dataset)],
         # The routing server repeats the CI smoke test before it swaps.
         "smoke_trips": {
             agency["id"]: {
@@ -195,7 +217,7 @@ def build_info(config: dict, inputs: dict[str, Path], channel: str, now: datetim
                 "from": agency["smoke_trip"]["from"],
                 "to": agency["smoke_trip"]["to"],
             }
-            for agency in server_agencies(config)
+            for agency in dataset_agencies(config, dataset)
         },
         "inputs": {name: file_sha256(path) for name, path in sorted(inputs.items())},
     }
@@ -217,7 +239,7 @@ def wait_for_server(base_url: str, timeout_seconds: float) -> None:
 
 def cmd_config(args: argparse.Namespace) -> int:
     config = load_routing_config(args.routing)
-    args.out.write_text(render_motis_config(config), encoding="utf-8")
+    args.out.write_text(render_motis_config(config, args.osm, args.dataset), encoding="utf-8")
     return 0
 
 
@@ -244,12 +266,17 @@ def cmd_server_clips(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_own_datasets(args: argparse.Namespace) -> int:
+    print(" ".join(agency["id"] for agency in own_dataset_agencies(load_routing_config(args.routing))))
+    return 0
+
+
 def cmd_smoke(args: argparse.Namespace) -> int:
     config = load_routing_config(args.routing)
     wait_for_server(args.base_url, args.timeout)
     now = datetime.now(timezone.utc)
     failures = []
-    for agency in server_agencies(config):
+    for agency in dataset_agencies(config, args.dataset):
         trip = agency.get("smoke_trip")
         if not trip:
             continue
@@ -312,7 +339,7 @@ def cmd_gtfs_asset(args: argparse.Namespace) -> int:
 def cmd_info(args: argparse.Namespace) -> int:
     config = load_routing_config(args.routing)
     inputs = {path.name: path for path in args.inputs}
-    info = build_info(config, inputs, args.channel, datetime.now(timezone.utc))
+    info = build_info(config, inputs, args.channel, datetime.now(timezone.utc), args.dataset)
     args.out.write_text(json.dumps(info, indent=2) + "\n", encoding="utf-8")
     return 0
 
@@ -320,10 +347,14 @@ def cmd_info(args: argparse.Namespace) -> int:
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--routing", type=Path, default=ROUTING_CONFIG_PATH)
+    parser.add_argument("--dataset", help="agency with a dataset of its own; default: the shared dataset")
     sub = parser.add_subparsers(dest="command", required=True)
     p_config = sub.add_parser("config", help="write MOTIS config.yml")
     p_config.add_argument("--out", type=Path, required=True)
+    p_config.add_argument("--osm", default="merged.osm.pbf", help="OSM file next to config.yml")
     p_config.set_defaults(func=cmd_config)
+    p_own = sub.add_parser("own-datasets", help="print the agencies with a dataset of their own")
+    p_own.set_defaults(func=cmd_own_datasets)
     p_clip = sub.add_parser("clip-commands", help="print osmium extract commands")
     p_clip.set_defaults(func=cmd_clip_commands)
     p_key = sub.add_parser("osm-cache-key", help="print the cache key part of the OSM clips")
