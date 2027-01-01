@@ -93,6 +93,8 @@ class CampusBuildingsTests(unittest.TestCase):
             feature("n50", {"entrance": "main"}, point(42.3930, -72.5232)),
             feature("a202", {"building": "yes", "name": "Maple Hall"}, self.square(42.3933, -72.5230)),  # its wing
             feature("a204", {"building": "roof", "name": "Bike Shelter"}, self.square(42.3940, -72.5210)),
+            feature("a212", {"building": "yes", "name": "Stadium Substation"}, self.square(42.3945, -72.5215)),
+            feature("a214", {"building": "yes", "bridge": "yes", "name": "East-West Link"}, self.square(42.3955, -72.5215)),
             feature("a206", {"building": "yes"}, self.square(42.3950, -72.5210)),  # no name
             feature("a208", {"building": "yes", "name": "Town Shop"}, self.square(42.4050, -72.5200)),  # off campus
             feature("a210", {"building": "library", "amenity": "library", "name": "North Library"}, self.square(42.3960, -72.5180)),

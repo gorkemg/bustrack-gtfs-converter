@@ -78,7 +78,12 @@ ON_OUTLINE_METERS = 1.5
 CAMPUS_METERS = 6000.0
 # Named structures nobody walks to as a building.
 NOT_BUILDINGS = {"no", "roof", "bridge", "grandstand", "construction", "proposed", "demolished", "ruins", "shed",
-                 "container", "tent", "storage_tank", "silo"}
+                 "container", "tent", "storage_tank", "silo", "service", "transformer_tower"}
+# Plants, substations and skyways are often plain `building=yes`, so the name has to tell. They stay searchable
+# as ordinary places.
+TECHNICAL_NAME = re.compile(r"\b(substation|transformer|skyway|cogeneration)\b|\bheating station\b|^well #"
+                            r"|\b(heating|cooling|steam|water|generation|central|power) plant\b"
+                            r"|\bsteam and condensate\b", re.IGNORECASE)
 CODE = re.compile(r"[A-Z][A-Z0-9]{1,5}")
 NOT_ROUTABLE_KINDS = {"emergency", "service", "exit", "no", "garage", "staircase"}
 NOT_ROUTABLE_ACCESS = {"no", "private", "permit", "delivery", "customers_only"}
@@ -295,6 +300,12 @@ def contains(geometry: dict, lat: float, lon: float) -> bool:
     return inside
 
 
+def _is_technical(name: str, tags: dict) -> bool:
+    # Not every `power` value: a lecture hall with solar panels is a `power=generator` too.
+    return tags.get("power") in ("substation", "transformer", "plant") or tags.get("bridge", "no") != "no" \
+        or bool(TECHNICAL_NAME.search(name))
+
+
 def _generate(campus: Campus, areas: list[dict], outlines: list[tuple[str | None, dict, dict]],
               curated: list[Building]) -> list[tuple[Building, dict]]:
     """Every named OSM building on the campus that is not curated, with its outline."""
@@ -310,7 +321,7 @@ def _generate(campus: Campus, areas: list[dict], outlines: list[tuple[str | None
     found: list[tuple[Building, dict]] = []
     for oid, tags, geometry in outlines:
         name = (tags.get("name") or "").strip()
-        if not name or not oid or oid in taken or tags["building"] in NOT_BUILDINGS:
+        if not name or not oid or oid in taken or tags["building"] in NOT_BUILDINGS or _is_technical(name, tags):
             continue
         lat, lon = centroid(geometry)
         if not any(s <= lat <= n and w <= lon <= e and contains(area, lat, lon)
