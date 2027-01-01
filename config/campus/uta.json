@@ -1,0 +1,12 @@
+{
+  "campuses": [
+    {
+      "id": "utah",
+      "name": "University of Utah",
+      "osm_area": "University of Utah",
+      "lat": 40.7649,
+      "lon": -111.8421,
+      "buildings": []
+    }
+  ]
+}

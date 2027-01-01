@@ -4,6 +4,9 @@
       "id": "umass-amherst",
       "name": "University of Massachusetts Amherst",
       "source": "https://www.umass.edu/mail/campus-building-addresses",
+      "osm_area": "University of Massachusetts Amherst",
+      "lat": 42.3898,
+      "lon": -72.5283,
       "buildings": [
         {
           "id": "umass-amherst:lgrt",

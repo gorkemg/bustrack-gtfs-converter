@@ -55,8 +55,8 @@ simply never select) the pack adds, without changing anything above, so apps tha
              osm, source, checked, note, crowd, access, PRIMARY KEY(building, seq))
     entry_building(entry INTEGER PRIMARY KEY, building)
 
-Every `entry` row of a curated building (its name, codes and aliases) maps to the building's
-stable id; OSM's own rows for it are folded in, not written twice. Entrances are ordered best
+Every `entry` row of a campus building (curated, or taken from OSM for a campus with `osm_area`; its
+name, codes and aliases) maps to the building's stable id; OSM's own rows for it are folded in, not written twice. Entrances are ordered best
 first (routable, main, connected); `status` is checked, mapped or missing.
 
 Cities come from `addr:city`, else the municipal boundary
@@ -369,8 +369,9 @@ def build(features: Path, boundaries_path: Path | None, out: Path, agency: str, 
         containers.add(tags, geometry)
 
     buildings = campus_mod.load_config(campus) if campus else []
-    if buildings:
-        campus_mod.resolve(buildings, read_features(features, with_id=True), now.date())
+    campuses = campus_mod.load_campuses(campus) if campus else []
+    if buildings or campuses:
+        campus_mod.resolve(buildings, read_features(features, with_id=True), now.date(), campuses)
     crowd_applied = campus_mod.apply_crowd(buildings, campus_mod.load_crowd(campus_crowd or [])) if buildings else 0
     building_names = {}
     for b in buildings:
@@ -585,8 +586,10 @@ def build(features: Path, boundaries_path: Path | None, out: Path, agency: str, 
         city = city_of(b.lat, b.lon, None)
         detail = ", ".join(x for x in (b.address, city) if x) or None
         found = folded.get(b.id, [])
-        weight = max([CAMPUS_BUILDING_WEIGHT, *(w for w, _ in found)])
-        extra = [b.campus_name, *containers.around(b.lat, b.lon, b.name), "building"]
+        # A building only OSM knows keeps the weight and category words it had as a plain place.
+        weight = max([poi_weight(b.tags) or 0.2 if b.tags else CAMPUS_BUILDING_WEIGHT, *(w for w, _ in found)])
+        extra = [b.campus_name, *containers.around(b.lat, b.lon, b.name), "building", *categories(b.tags),
+                 b.tags.get("addr:postcode") or ""]
         aliases = [*b.codes, *b.aliases, *(a for _, labels in found for a in labels)]
         first = insert(KIND_POI, b.name, detail, city, b.lat, b.lon, weight, extra, aliases)
         db.execute("INSERT INTO entry_building SELECT id, ? FROM entry WHERE id >= ?", (b.id, first))
@@ -618,12 +621,13 @@ def build(features: Path, boundaries_path: Path | None, out: Path, agency: str, 
                                "housenumbers": point_numbers, "streets": point_streets,
                                "osm_nearby": point_duplicates},
             "city_sources": city_sources,
-            "campus": {"buildings": len(buildings),
+            "campus": {"buildings": len(buildings), "generated": sum(bool(b.tags) for b in buildings),
+                       "per_campus": {c: sum(b.campus == c for b in buildings) for c in sorted({b.campus for b in buildings})},
                        "status": {s: sum(b.status == s for b in buildings) for s in ("checked", "mapped", "missing")},
                        "folded_osm_entries": sum(len(v) for v in folded.values()),
                        "entrances": sum(len(b.entrances) for b in buildings),
                        "crowd_verdicts": crowd_applied,
-                       "warnings": [f"{b.id}: {w}" for b in buildings for w in b.warnings]}}
+                       "warnings": [f"{x.id}: {w}" for x in (*campuses, *buildings) for w in x.warnings]}}
 
 
 def stops_outside(gtfs: Path, box: list[float]) -> list[tuple[str, float, float]]:
