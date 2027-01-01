@@ -47,6 +47,18 @@ bustrack-iOS docs/campus-buildings.md). `apply_crowd` writes that verdict into `
 (confirmed) or `disputed` (recent riders say it is wrong or closed); the app then prefers other doors.
 A door's id for that check is its OSM node (`n123`) or `c:{lat}:{lon}` in microdegrees.
 
+A campus with `osm_area` also gets every other named building OSM has on its grounds, so the map shows the
+whole campus and not only the curated part:
+
+    {"id": "umass-amherst", "name": "…", "osm_area": "University of Massachusetts Amherst",
+     "lat": 42.3898, "lon": -72.5283, "buildings": [ … curated … ]}
+
+`osm_area` is the name of the university's or college's area in OSM; areas of that name further than
+`CAMPUS_METERS` from `lat`/`lon` are another site. A building's centre must lie inside. Its id is the campus
+and the OSM outline ("umass-amherst:w122196725"), which survives a renaming; curating a building later
+gives it a readable id instead. Everything else comes from OSM too: unchecked doors, `source`
+OpenStreetMap, no `checked` date. Curated buildings win: their outline and their name are never listed twice.
+
 A building's `status` sums this up for the app: `checked` (a routable door verified desk or
 field, or confirmed by riders and not disputed), `mapped` (only unchecked OSM doors, at least one routable), `missing` (nothing routable: the
 app routes to the building's position and says the door is unknown).
@@ -56,12 +68,18 @@ from __future__ import annotations
 
 import json
 import math
+import re
 from dataclasses import dataclass, field
 from datetime import date
 from pathlib import Path
 
 MATCH_METERS = 150.0
 ON_OUTLINE_METERS = 1.5
+CAMPUS_METERS = 6000.0
+# Named structures nobody walks to as a building.
+NOT_BUILDINGS = {"no", "roof", "bridge", "grandstand", "construction", "proposed", "demolished", "ruins", "shed",
+                 "container", "tent", "storage_tank", "silo"}
+CODE = re.compile(r"[A-Z][A-Z0-9]{1,5}")
 NOT_ROUTABLE_KINDS = {"emergency", "service", "exit", "no", "garage", "staircase"}
 NOT_ROUTABLE_ACCESS = {"no", "private", "permit", "delivery", "customers_only"}
 NOT_WALKABLE = {"motorway", "motorway_link", "trunk", "trunk_link", "construction", "proposed", "raceway",
@@ -112,6 +130,7 @@ class Building:
     osm: str | None = None
     entrances: list[Entrance] = field(default_factory=list)
     curated: list[dict] = field(default_factory=list, repr=False)
+    tags: dict = field(default_factory=dict, repr=False)  # the OSM outline's, generated buildings only
     warnings: list[str] = field(default_factory=list)
 
     @property
@@ -126,6 +145,17 @@ class Building:
     def names(self) -> list[str]:
         """Every name the building is searched by: official name, codes, aliases."""
         return list(dict.fromkeys([self.name, *self.codes, *self.aliases]))
+
+
+@dataclass
+class Campus:
+    """A campus whose named OSM buildings all go into the pack."""
+    id: str
+    name: str
+    osm_area: str
+    lat: float
+    lon: float
+    warnings: list[str] = field(default_factory=list)
 
 
 CROWD_STATUSES = ("crowd", "disputed")
@@ -202,6 +232,14 @@ def osm_id(fid: str | None) -> str | None:
     return fid
 
 
+def load_campuses(path: Path) -> list[Campus]:
+    """The campuses of an agency's campus file that take their other buildings from OSM (`osm_area`)."""
+    if not path.is_file():
+        return []
+    return [Campus(c["id"], c["name"], c["osm_area"], float(c["lat"]), float(c["lon"]))
+            for c in json.loads(path.read_text(encoding="utf-8")).get("campuses", []) if c.get("osm_area")]
+
+
 def load_config(path: Path) -> list[Building]:
     """Buildings of an agency's campus file; no file means no campus."""
     if not path.is_file():
@@ -240,15 +278,80 @@ def _kind_and_routable(tags: dict) -> tuple[str, bool]:
     return kind, routable
 
 
-def resolve(buildings: list[Building], features, today: date) -> list[Building]:
-    """Fill each building's outline position and entrances from OSM features.
+def same_name(a: str | None, b: str | None) -> bool:
+    """Equal apart from case and punctuation: OSM writes "Wisconsin–Madison" with an en dash."""
+    def words(text: str | None) -> list[str]:
+        return re.findall(r"\w+", (text or "").lower())
+    return bool(words(a)) and words(a) == words(b)
+
+
+def contains(geometry: dict, lat: float, lon: float) -> bool:
+    """Even-odd rule over all rings, so a hole is outside."""
+    inside = False
+    for ring in rings(geometry):
+        for (x1, y1, *_), (x2, y2, *_) in zip(ring, ring[1:]):
+            if (y1 > lat) != (y2 > lat) and lon < x1 + (lat - y1) * (x2 - x1) / (y2 - y1):
+                inside = not inside
+    return inside
+
+
+def _generate(campus: Campus, areas: list[dict], outlines: list[tuple[str | None, dict, dict]],
+              curated: list[Building]) -> list[tuple[Building, dict]]:
+    """Every named OSM building on the campus that is not curated, with its outline."""
+    areas = [a for a in areas if meters(campus.lat, campus.lon, *centroid(a)) <= CAMPUS_METERS]
+    if not areas:
+        campus.warnings.append(f"no OSM area named {campus.osm_area!r}; only curated buildings")
+        return []
+    boxes = []
+    for area in areas:
+        pts = [p for ring in rings(area) for p in ring]
+        boxes.append((min(p[1] for p in pts), max(p[1] for p in pts), min(p[0] for p in pts), max(p[0] for p in pts)))
+    taken = {b.osm for b in curated}
+    found: list[tuple[Building, dict]] = []
+    for oid, tags, geometry in outlines:
+        name = (tags.get("name") or "").strip()
+        if not name or not oid or oid in taken or tags["building"] in NOT_BUILDINGS:
+            continue
+        lat, lon = centroid(geometry)
+        if not any(s <= lat <= n and w <= lon <= e and contains(area, lat, lon)
+                   for area, (s, n, w, e) in zip(areas, boxes)):
+            continue
+        # A wing or a second outline of the same name next door is the same building to a visitor.
+        known = [*curated, *(b for b, _ in found)]
+        if any(any(same_name(name, label) for label in k.names()) and meters(lat, lon, k.lat, k.lon) <= MATCH_METERS
+               for k in known):
+            continue
+        taken.add(oid)
+        short = [s.strip() for s in (tags.get("short_name") or "").split(";") if s.strip()]
+        street = tags.get("addr:street")
+        number = tags.get("addr:housenumber")
+        found.append((Building(
+            id=f"{campus.id}:{oid}", campus=campus.id, campus_name=campus.name, name=name,
+            codes=[s for s in short if CODE.fullmatch(s)], aliases=[s for s in short if not CODE.fullmatch(s)],
+            lat=lat, lon=lon, address=f"{number} {street}" if number and street else None,
+            source="OpenStreetMap", checked=None, osm=oid, tags=tags), geometry))
+    return found
+
+
+def resolve(buildings: list[Building], features, today: date, campuses: list[Campus] = ()) -> list[Building]:
+    """Fill each building's outline position and entrances from OSM features, and append the other named
+    buildings of `campuses` to `buildings`.
 
     `features` yields (id or None, tags, geometry) for everything the places pack reads plus
     `entrance` nodes; it is read once."""
     outlines: list[tuple[str | None, dict, dict]] = []
     entrances: list[tuple[str | None, dict, float, float]] = []
     walkable: set[tuple[int, int]] = set()
+    areas: dict[str, list[dict]] = {c.id: [] for c in campuses}
+    # Path vertices matter only near a building: a whole state's would fill the memory.
+    near = {(math.floor(lat / 0.1) + dy, math.floor(lon / 0.1) + dx)
+            for lat, lon in [(x.lat, x.lon) for x in (*buildings, *campuses)] for dy in (-1, 0, 1) for dx in (-1, 0, 1)}
     for fid, tags, geometry in features:
+        if areas and tags.get("amenity") in ("university", "college") and tags.get("name") \
+                and geometry["type"] in ("Polygon", "MultiPolygon"):
+            for c in campuses:
+                if same_name(c.osm_area, tags["name"]):
+                    areas[c.id].append(geometry)
         if tags.get("building") and geometry["type"] in ("Polygon", "MultiPolygon"):
             outlines.append((osm_id(fid), tags, geometry))
         if tags.get("entrance") and geometry["type"] == "Point":
@@ -260,12 +363,17 @@ def resolve(buildings: list[Building], features, today: date) -> list[Building]:
             lines = [geometry["coordinates"]] if geometry["type"] == "LineString" else geometry["coordinates"]
             for coords in lines:
                 for lon, lat, *_ in coords:
-                    walkable.add(vertex_key(lat, lon))
+                    if (math.floor(lat / 0.1), math.floor(lon / 0.1)) in near:
+                        walkable.add(vertex_key(lat, lon))
 
+    by_id: dict[str, tuple[str | None, dict, dict]] = {}
+    for o in outlines:
+        if o[0]:
+            by_id.setdefault(o[0], o)
     for b in buildings:
         outline = None
         if b.osm:
-            outline = next((o for o in outlines if o[0] == b.osm), None)
+            outline = by_id.get(b.osm)
             if outline is None:
                 b.warnings.append(f"OSM outline {b.osm} not found; matching by name")
         if outline is None:
@@ -283,20 +391,34 @@ def resolve(buildings: list[Building], features, today: date) -> list[Building]:
         else:
             b.lat, b.lon = centroid(outline[2])
             b.osm = outline[0] or b.osm
-            for fid, tags, lat, lon in entrances:
-                if abs(lat - b.lat) > 0.005 or abs(lon - b.lon) > 0.007:
-                    continue
-                if distance_to_outline(lat, lon, outline[2]) > ON_OUTLINE_METERS:
-                    continue
-                kind, routable = _kind_and_routable(tags)
-                b.entrances.append(Entrance(lat=lat, lon=lon, kind=kind, routable=routable,
-                                            connected=vertex_key(lat, lon) in walkable, verified="osm", osm=fid,
-                                            name=tags.get("entrance_name") or tags.get("name"),
-                                            level=tags.get("level"), wheelchair=tags.get("wheelchair"),
-                                            source="OpenStreetMap"))
+            _add_osm_entrances(b, outline[2], entrances, walkable)
         _apply_curated(b, b.curated, walkable, today)
-        b.entrances.sort(key=lambda e: (not e.routable, e.kind != "main", not e.connected, e.osm or ""))
+        _rank(b)
+    for campus in campuses:
+        for b, geometry in _generate(campus, areas[campus.id], list(by_id.values()), buildings):
+            _add_osm_entrances(b, geometry, entrances, walkable)
+            _rank(b)
+            buildings.append(b)
     return buildings
+
+
+def _rank(b: Building) -> None:
+    b.entrances.sort(key=lambda e: (not e.routable, e.kind != "main", not e.connected, e.osm or ""))
+
+
+def _add_osm_entrances(b: Building, outline: dict, entrances: list[tuple[str | None, dict, float, float]],
+                       walkable: set[tuple[int, int]]) -> None:
+    for fid, tags, lat, lon in entrances:
+        if abs(lat - b.lat) > 0.005 or abs(lon - b.lon) > 0.007:
+            continue
+        if distance_to_outline(lat, lon, outline) > ON_OUTLINE_METERS:
+            continue
+        kind, routable = _kind_and_routable(tags)
+        b.entrances.append(Entrance(lat=lat, lon=lon, kind=kind, routable=routable,
+                                    connected=vertex_key(lat, lon) in walkable, verified="osm", osm=fid,
+                                    name=tags.get("entrance_name") or tags.get("name"),
+                                    level=tags.get("level"), wheelchair=tags.get("wheelchair"),
+                                    source="OpenStreetMap"))
 
 
 def _apply_curated(b: Building, curated: list[dict], walkable: set[tuple[int, int]], today: date) -> None:

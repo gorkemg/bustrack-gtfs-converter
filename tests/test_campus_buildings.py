@@ -69,6 +69,65 @@ class CampusBuildingsTests(unittest.TestCase):
         cb.resolve(buildings, pp.read_features(self.work / "features.geojsonseq", with_id=True), date(2026, 12, 31))
         return buildings[0]
 
+    def generated(self, extra: list[str], osm_area: str = "Test University") -> tuple[list[cb.Building], list[cb.Campus]]:
+        path = campus_file(self.work)
+        data = json.loads(path.read_text(encoding="utf-8"))
+        data["campuses"][0].update(osm_area=osm_area, lat=42.3900, lon=-72.5200)
+        path.write_text(json.dumps(data), encoding="utf-8")
+        (self.work / "features.geojsonseq").write_text("".join(self.features + extra), encoding="utf-8")
+        buildings, campuses = cb.load_config(path), cb.load_campuses(path)
+        cb.resolve(buildings, pp.read_features(self.work / "features.geojsonseq", with_id=True), date(2026, 12, 31), campuses)
+        return buildings, campuses
+
+    @staticmethod
+    def square(lat: float, lon: float, half: float = 0.0002) -> dict:
+        return {"type": "Polygon", "coordinates": [[[lon - half, lat - half], [lon + half, lat - half],
+                                                    [lon + half, lat + half], [lon - half, lat + half],
+                                                    [lon - half, lat - half]]]}
+
+    def campus_features(self) -> list[str]:
+        return [
+            feature("a1001", {"amenity": "university", "name": "Test–University"}, self.square(42.3900, -72.5200, 0.01)),
+            feature("a200", {"building": "dormitory", "name": "Maple Hall", "short_name": "MAH;Maple",
+                             "addr:housenumber": "5", "addr:street": "Campus Way"}, self.square(42.3930, -72.5230)),
+            feature("n50", {"entrance": "main"}, point(42.3930, -72.5232)),
+            feature("a202", {"building": "yes", "name": "Maple Hall"}, self.square(42.3933, -72.5230)),  # its wing
+            feature("a204", {"building": "roof", "name": "Bike Shelter"}, self.square(42.3940, -72.5210)),
+            feature("a206", {"building": "yes"}, self.square(42.3950, -72.5210)),  # no name
+            feature("a208", {"building": "yes", "name": "Town Shop"}, self.square(42.4050, -72.5200)),  # off campus
+            feature("a210", {"building": "library", "amenity": "library", "name": "North Library"}, self.square(42.3960, -72.5180)),
+        ]
+
+    def test_named_osm_buildings_on_the_grounds_join_the_curated_ones(self) -> None:
+        buildings, campuses = self.generated(self.campus_features())
+        self.assertEqual([b.id for b in buildings], ["test-u:tow", "test-u:w100", "test-u:w105"])
+        maple, library = buildings[1:]
+        self.assertEqual((maple.codes, maple.aliases, maple.address), (["MAH"], ["Maple"], "5 Campus Way"))
+        self.assertEqual([(e.osm, e.verified) for e in maple.entrances], [("n50", "osm")])
+        self.assertEqual((maple.status, library.status), ("mapped", "missing"))
+        self.assertEqual((maple.source, maple.checked), ("OpenStreetMap", None))
+        self.assertEqual(campuses[0].warnings, [])
+
+    def test_an_unknown_campus_area_leaves_the_curated_buildings_and_warns(self) -> None:
+        buildings, campuses = self.generated(self.campus_features(), osm_area="Other University")
+        self.assertEqual([b.id for b in buildings], ["test-u:tow"])
+        self.assertIn("no OSM area named", campuses[0].warnings[0])
+
+    def test_generated_buildings_reach_the_pack_once_with_their_category(self) -> None:
+        self.generated(self.campus_features())
+        out = self.work / "generated.sqlite"
+        stats = pp.build(self.work / "features.geojsonseq", None, out, "test", "", NOW, campus=self.work / "campus.json")
+        self.assertEqual((stats["campus"]["buildings"], stats["campus"]["generated"]), (3, 2))
+        self.assertEqual(stats["campus"]["per_campus"], {"test-u": 3})
+        db = sqlite3.connect(out)
+        self.assertEqual(db.execute("SELECT search FROM entry WHERE name = 'Maple Hall' ORDER BY id").fetchall(),
+                         [("maple hall",), ("mah",), ("maple",)])
+        weight, area = db.execute("SELECT weight, area FROM entry WHERE name = 'North Library'").fetchone()
+        self.assertEqual(weight, 0.6)
+        self.assertIn("library", area.split())
+        self.assertEqual(db.execute("SELECT count(*) FROM entry_building WHERE building = 'test-u:w100'").fetchone(), (3,))
+        db.close()
+
     def test_entrances_on_the_outline_are_found_and_ranked(self) -> None:
         b = self.resolved()
         self.assertEqual([e.osm for e in b.entrances], ["n11", "n10", "n12"])  # main first, emergency last
@@ -220,7 +279,10 @@ class CampusBuildingsTests(unittest.TestCase):
         root = Path(__file__).resolve().parent.parent / "config" / "campus"
         for path in sorted(root.glob("*.json")):
             buildings = cb.load_config(path)
-            self.assertTrue(buildings, path)
+            campuses = cb.load_campuses(path)
+            self.assertTrue(buildings or campuses, path)
+            for campus in campuses:
+                self.assertRegex(campus.id, r"^[a-z0-9-]{1,40}$")  # the backend's campus pattern
             for b in buildings:
                 self.assertTrue(b.source and b.checked, b.id)
                 for item in b.curated:  # typos would be ignored silently

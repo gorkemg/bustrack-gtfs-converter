@@ -1,0 +1,12 @@
+{
+  "campuses": [
+    {
+      "id": "uw-madison",
+      "name": "University of Wisconsin–Madison",
+      "osm_area": "University of Wisconsin–Madison",
+      "lat": 43.0757,
+      "lon": -89.4125,
+      "buildings": []
+    }
+  ]
+}
