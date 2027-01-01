@@ -182,6 +182,31 @@ class CampusBuildingsTests(unittest.TestCase):
         self.assertEqual(stats["campus"]["crowd_verdicts"], 1)
         db.close()
 
+    def test_access_is_its_own_fact_and_staff_doors_are_not_routed_to(self) -> None:
+        plan = {"verified": "desk", "source": "https://example.edu/map", "checked": "2026-12-31"}
+        b = self.resolved(entrances=[{"osm": "n10", "access": "keycard", **plan},
+                                     {"osm": "n11", "access": "staff", **plan}])
+        doors = {e.osm: (e.access, e.verified, e.routable) for e in b.entrances}
+        self.assertEqual(doors, {"n10": ("keycard", "desk", True), "n11": ("staff", "desk", False),
+                                 "n12": (None, "osm", False)})
+        # A rider's yes confirms the door, never who may open it.
+        cb.apply_crowd([b], [{"building": "test-u:tow", "entrance": "n10", "status": "crowd"}])
+        self.assertEqual(next((e.crowd, e.access) for e in b.entrances if e.osm == "n10"), ("crowd", "keycard"))
+        with self.assertRaises(ValueError):
+            cb.load_config(campus_file(self.work, entrances=[{"osm": "n10", "access": "card", "source": "s"}]))
+        with self.assertRaises(ValueError):
+            cb.load_config(campus_file(self.work, entrances=[{"osm": "n10", "access": "keycard"}]))
+
+    def test_places_pack_writes_access_column(self) -> None:
+        out = self.work / "access.sqlite"
+        pp.build(self.work / "features.geojsonseq", None, out, "pvta", "", NOW, campus=campus_file(
+            self.work, entrances=[{"osm": "n10", "access": "keycard", "source": "https://example.edu/map"}]))
+        db = sqlite3.connect(out)
+        self.assertEqual(db.execute("SELECT value FROM meta WHERE key = 'campus_access'").fetchone(), ("1",))
+        self.assertEqual(db.execute("SELECT osm, crowd, access FROM entrance ORDER BY seq").fetchall(),
+                         [("n11", None, None), ("n10", None, "keycard"), ("n12", None, None)])
+        db.close()
+
     def test_pack_without_campus_file_has_no_campus_tables(self) -> None:
         out = self.work / "plain.sqlite"
         pp.build(self.work / "features.geojsonseq", None, out, "pvta", "", NOW)
@@ -201,7 +226,7 @@ class CampusBuildingsTests(unittest.TestCase):
                 for item in b.curated:  # typos would be ignored silently
                     self.assertLessEqual(set(item), {"osm", "lat", "lon", "kind", "verified", "name", "level", "wheelchair",
                                                      "source", "checked", "routable", "closed_until", "reason", "exclude",
-                                                     "remark"}, b.id)
+                                                     "access", "remark"}, b.id)
 
 
 if __name__ == "__main__":
