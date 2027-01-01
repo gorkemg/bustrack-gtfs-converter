@@ -17,15 +17,15 @@
           "source": "https://www.umass.edu/mail/campus-building-addresses",
           "checked": "2026-12-31",
           "entrances": [
-            {"osm": "n11999160316", "verified": "desk", "checked": "2026-12-31",
+            {"osm": "n11999160316", "verified": "desk", "access": "keycard", "checked": "2026-12-31",
              "source": "https://www.umass.edu/planning-design-construction/maps-and-tours",
-             "remark": "UMass accessibility map, data of August 2022: keycard required, hours not stated"},
-            {"osm": "n12030563487", "verified": "desk", "checked": "2026-12-31",
+             "remark": "UMass accessibility map, data of August 2022: \"Keycard required\", hours not stated"},
+            {"osm": "n12030563487", "verified": "desk", "access": "keycard", "checked": "2026-12-31",
              "source": "https://www.umass.edu/planning-design-construction/maps-and-tours",
-             "remark": "UMass accessibility map, data of August 2022: keycard required, hours not stated"},
-            {"osm": "n6336738790", "verified": "desk", "checked": "2026-12-31",
+             "remark": "UMass accessibility map, data of August 2022: \"Keycard required\", hours not stated"},
+            {"osm": "n6336738790", "verified": "desk", "access": "keycard", "checked": "2026-12-31",
              "source": "https://www.umass.edu/planning-design-construction/maps-and-tours",
-             "remark": "UMass accessibility map, data of August 2022: keycard required, hours not stated"}
+             "remark": "UMass accessibility map, data of August 2022: \"Keycard required\", hours not stated"}
           ]
         },
         {
@@ -40,9 +40,9 @@
           "source": "https://www.umass.edu/mail/campus-building-addresses",
           "checked": "2026-12-31",
           "entrances": [
-            {"osm": "n11999160295", "verified": "desk", "checked": "2026-12-31",
+            {"osm": "n11999160295", "verified": "desk", "access": "keycard", "checked": "2026-12-31",
              "source": "https://www.umass.edu/planning-design-construction/maps-and-tours",
-             "remark": "UMass accessibility map, data of August 2022: keycard required, hours not stated"}
+             "remark": "UMass accessibility map, data of August 2022: \"Keycard required\", hours not stated"}
           ]
         },
         {

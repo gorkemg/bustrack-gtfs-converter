@@ -30,13 +30,16 @@ Entrances come from OSM nodes tagged `entrance=*` that lie on the outline. Each 
     verified   osm (mapped by someone, unchecked), desk (checked against an official plan or
                imagery, with `source`), field (someone stood there, with `source`)
     wheelchair OSM's or the curated value; apps show it only when verified is desk or field
+    access     who may open the door, curated only and independent of `verified` (a door can be exactly
+               where the plan says and still be locked): yes, keycard (at least at times), staff (never
+               routed to) or unknown (a source was read and does not say); empty when nobody looked
 
 Curated `entrances` adjust that list: `{"osm": "n123", "exclude": true, "reason": "…"}` drops a node,
 `{"osm": "n123", "kind": "main", "verified": "field", "source": "…", "checked": "…"}` upgrades it,
 `{"lat": …, "lon": …, "kind": "main", "verified": "desk", "source": "…", "checked": "…"}` adds a door
 OSM lacks, and `"closed_until": "2027-05-31"` (with `reason`) keeps a door but stops routing to it
-until that day (temporary construction). `"remark"` is for maintainers only and never
-reaches the pack. No path inside a building is ever invented: a door is a
+until that day (temporary construction). `"access": "keycard"` needs a `source`.
+`"remark"` is for maintainers only and never reaches the pack. No path inside a building is ever invented: a door is a
 point on the outline and the route ends there.
 
 Riders confirm or dispute doors in the app (backend crowd check, `GET /v1/campus/entrances`, see
@@ -64,6 +67,7 @@ NOT_ROUTABLE_ACCESS = {"no", "private", "permit", "delivery", "customers_only"}
 NOT_WALKABLE = {"motorway", "motorway_link", "trunk", "trunk_link", "construction", "proposed", "raceway",
                 "abandoned", "razed", "bus_guideway"}
 VERIFIED = ("osm", "desk", "field")
+ACCESS = ("yes", "keycard", "staff", "unknown")
 
 
 @dataclass
@@ -82,6 +86,7 @@ class Entrance:
     checked: str | None = None
     note: str | None = None
     crowd: str | None = None  # crowd | disputed, from apply_crowd
+    access: str | None = None  # one of ACCESS, curated only
 
     @property
     def door_id(self) -> str:
@@ -216,6 +221,10 @@ def load_config(path: Path) -> list[Building]:
                     raise ValueError(f"{b['id']}: verified must be one of {VERIFIED}")
                 if entrance.get("verified") in ("desk", "field") and not entrance.get("source"):
                     raise ValueError(f"{b['id']}: a {entrance['verified']} check needs a source")
+                if "access" in entrance and entrance["access"] not in ACCESS:
+                    raise ValueError(f"{b['id']}: access must be one of {ACCESS}")
+                if "access" in entrance and not entrance.get("source"):
+                    raise ValueError(f"{b['id']}: access needs a source")
             buildings.append(Building(id=b["id"], campus=campus["id"], campus_name=campus["name"], name=b["name"],
                                       codes=list(b.get("codes", [])), aliases=list(b.get("aliases", [])),
                                       lat=float(b["lat"]), lon=float(b["lon"]), address=b.get("address"),
@@ -305,9 +314,11 @@ def _apply_curated(b: Building, curated: list[dict], walkable: set[tuple[int, in
                              routable=True, connected=vertex_key(float(item["lat"]), float(item["lon"])) in walkable,
                              verified="osm")
             b.entrances.append(match)
-        for key in ("kind", "verified", "name", "level", "wheelchair", "source", "checked"):
+        for key in ("kind", "verified", "name", "level", "wheelchair", "access", "source", "checked"):
             if key in item:
                 setattr(match, key, item[key])
+        if match.access == "staff":
+            match.routable = False
         if "routable" in item:
             match.routable = bool(item["routable"])
         until = item.get("closed_until")
