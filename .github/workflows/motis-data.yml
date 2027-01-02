@@ -300,7 +300,7 @@ jobs:
 
       - name: Publish Production Release
         if: env.SKIP_BUILD != 'true' && env.CHANNEL == 'production'
-        uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3
+        uses: softprops/action-gh-release@4b16ca36ffa01f3b44351ceb81325d21f48602d5 # v3
         with:
           tag_name: motis
           name: MOTIS routing data (production)
@@ -319,7 +319,7 @@ jobs:
 
       - name: Publish Beta Prerelease
         if: env.SKIP_BUILD != 'true' && env.CHANNEL == 'beta'
-        uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3
+        uses: softprops/action-gh-release@4b16ca36ffa01f3b44351ceb81325d21f48602d5 # v3
         with:
           tag_name: motis-prerelease
           name: MOTIS routing data (beta)
